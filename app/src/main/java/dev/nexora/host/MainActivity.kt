@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private lateinit var stage5cButton: Button
     private lateinit var stage5dButton: Button
     private lateinit var stage5eButton: Button
+    private lateinit var stage5fButton: Button
 
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
@@ -66,7 +67,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 5E"
+            text = "BEDROCK HOST RUNTIME • STAGE 5F"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
@@ -108,6 +109,10 @@ class MainActivity : Activity() {
             startStage5E()
         }
 
+        stage5fButton = makeButton("STAGE 5F - TLS SYMBOL INVESTIGATION") {
+            startStage5F()
+        }
+
         output = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.rgb(220, 225, 235))
@@ -126,6 +131,7 @@ class MainActivity : Activity() {
         root.addView(stage5cButton)
         root.addView(stage5dButton)
         root.addView(stage5eButton)
+        root.addView(stage5fButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -974,7 +980,6 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // STAGE 5E: ANDROID SYSTEM SYMBOL VERIFICATION
     private fun startStage5E() {
         stage5eButton.isEnabled = false
         stage5eButton.text = "CHECKING SYSTEM SYMBOLS..."
@@ -999,6 +1004,28 @@ class MainActivity : Activity() {
                 output.text = result
                 stage5eButton.isEnabled = true
                 stage5eButton.text = "STAGE 5E - SYSTEM SYMBOL CHECK"
+            }
+        }.start()
+    }
+
+    // STAGE 5F: TLS SYMBOL INVESTIGATION
+    private fun startStage5F() {
+        stage5fButton.isEnabled = false
+        stage5fButton.text = "INVESTIGATING TLS..."
+        output.text = "NEXORA STAGE 5F\nAnalyzing TLS symbols and relocations..."
+
+        Thread {
+            val result = try {
+                SymbolCompatibilityAnalyzer.analyzeStage5F(stagingDir)
+            } catch (e: Exception) {
+                "NEXORA STAGE 5F FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                stage5fButton.isEnabled = true
+                stage5fButton.text = "STAGE 5F - TLS SYMBOL INVESTIGATION"
             }
         }.start()
     }
