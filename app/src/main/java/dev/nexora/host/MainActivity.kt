@@ -25,14 +25,9 @@ class MainActivity : Activity() {
         private const val ARM64_PATH = "lib/arm64-v8a/"
 
         private val ANDROID_SYSTEM_LIBS = setOf(
-            "libGLESv2.so",
-            "libEGL.so",
-            "liblog.so",
-            "libdl.so",
-            "libandroid.so",
-            "libm.so",
-            "libc.so",
-            "libz.so"
+            "libGLESv2.so", "libEGL.so", "liblog.so",
+            "libdl.so", "libandroid.so", "libm.so",
+            "libc.so", "libz.so"
         )
 
         init {
@@ -49,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var stage5bButton: Button
     private lateinit var stage5cButton: Button
     private lateinit var stage5dButton: Button
+    private lateinit var stage5eButton: Button
 
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
@@ -70,58 +66,46 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 5D"
+            text = "BEDROCK HOST RUNTIME • STAGE 5E"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
         }
 
-        stageButton = Button(this).apply {
-            text = "STAGE ARM64 LIBRARIES"
-            isAllCaps = false
-            setOnClickListener { startStaging() }
+        stageButton = makeButton("STAGE ARM64 LIBRARIES") {
+            startStaging()
         }
 
-        elfButton = Button(this).apply {
-            text = "ANALYZE ELF LIBRARIES"
-            isAllCaps = false
-            setOnClickListener { startElfAnalysis() }
+        elfButton = makeButton("ANALYZE ELF LIBRARIES") {
+            startElfAnalysis()
         }
 
-        resolverButton = Button(this).apply {
-            text = "RESOLVE DEPENDENCIES"
-            isAllCaps = false
-            setOnClickListener { startDependencyResolver() }
+        resolverButton = makeButton("RESOLVE DEPENDENCIES") {
+            startDependencyResolver()
         }
 
-        recursiveButton = Button(this).apply {
-            text = "RECURSIVE DEPENDENCY SCAN"
-            isAllCaps = false
-            setOnClickListener { startRecursiveResolver() }
+        recursiveButton = makeButton("RECURSIVE DEPENDENCY SCAN") {
+            startRecursiveResolver()
         }
 
-        runtimeButton = Button(this).apply {
-            text = "STAGE 5A - RUNTIME LINKER TEST"
-            isAllCaps = false
-            setOnClickListener { startRuntimeLinkerTest() }
+        runtimeButton = makeButton("STAGE 5A - RUNTIME LINKER TEST") {
+            startRuntimeLinkerTest()
         }
 
-        stage5bButton = Button(this).apply {
-            text = "STAGE 5B - STAGED LIBRARY LINKER TEST"
-            isAllCaps = false
-            setOnClickListener { startStage5B() }
+        stage5bButton = makeButton("STAGE 5B - STAGED LIBRARY LINKER TEST") {
+            startStage5B()
         }
 
-        stage5cButton = Button(this).apply {
-            text = "STAGE 5C - ELF SYMBOL ANALYSIS"
-            isAllCaps = false
-            setOnClickListener { startStage5C() }
+        stage5cButton = makeButton("STAGE 5C - ELF SYMBOL ANALYSIS") {
+            startStage5C()
         }
 
-        stage5dButton = Button(this).apply {
-            text = "STAGE 5D - SYMBOL COMPATIBILITY"
-            isAllCaps = false
-            setOnClickListener { startStage5D() }
+        stage5dButton = makeButton("STAGE 5D - SYMBOL COMPATIBILITY") {
+            startStage5D()
+        }
+
+        stage5eButton = makeButton("STAGE 5E - SYSTEM SYMBOL CHECK") {
+            startStage5E()
         }
 
         output = TextView(this).apply {
@@ -141,6 +125,7 @@ class MainActivity : Activity() {
         root.addView(stage5bButton)
         root.addView(stage5cButton)
         root.addView(stage5dButton)
+        root.addView(stage5eButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -150,6 +135,17 @@ class MainActivity : Activity() {
 
         setContentView(scroll)
         output.text = buildReport()
+    }
+
+    private fun makeButton(
+        label: String,
+        action: () -> Unit
+    ): Button {
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setOnClickListener { action() }
+        }
     }
 
     private fun getMinecraftInfo(): ApplicationInfo? {
@@ -199,10 +195,7 @@ class MainActivity : Activity() {
                         if (name.isNotBlank() && !name.contains("/")) {
                             sources.add(
                                 LibrarySource(
-                                    apk,
-                                    entry.name,
-                                    name,
-                                    entry.size
+                                    apk, entry.name, name, entry.size
                                 )
                             )
                         }
@@ -347,7 +340,6 @@ class MainActivity : Activity() {
                 report.appendLine(
                     "OK: ${source.name} (${formatBytes(target.length())})"
                 )
-
             } catch (e: Exception) {
                 temporary.delete()
                 report.appendLine()
@@ -390,8 +382,7 @@ class MainActivity : Activity() {
 
             fun validRange(offset: Long, size: Long): Boolean {
                 return offset >= 0 && size >= 0 &&
-                    offset <= fileSize &&
-                    size <= fileSize - offset
+                    offset <= fileSize && size <= fileSize - offset
             }
 
             fun u16(offset: Long): Long {
@@ -478,7 +469,6 @@ class MainActivity : Activity() {
 
             repeat(phnum.toInt()) { i ->
                 val base = phoff + i.toLong() * phentsize
-
                 val type = u32(base)
                 val offset = u64(base + 8)
                 val vaddr = u64(base + 16)
@@ -593,11 +583,7 @@ class MainActivity : Activity() {
                     appendLine("DT_NEEDED DEPENDENCIES")
                     appendLine("Total: ${elf.dependencies.size}")
                     appendLine()
-
-                    elf.dependencies.forEach {
-                        appendLine("• $it")
-                    }
-
+                    elf.dependencies.forEach { appendLine("• $it") }
                     appendLine()
                     appendLine("Library analyzed only.")
                     appendLine("No native library was loaded.")
@@ -623,8 +609,7 @@ class MainActivity : Activity() {
             val result = try {
                 resolveDependencies()
             } catch (e: Exception) {
-                "DEPENDENCY RESOLVER FAILED\n" +
-                    "${e.javaClass.simpleName}: ${e.message}"
+                "DEPENDENCY RESOLVER FAILED\n${e.javaClass.simpleName}: ${e.message}"
             }
 
             runOnUiThread {
@@ -645,18 +630,13 @@ class MainActivity : Activity() {
         val elf = readElf(minecraftLib)
 
         if (elf.machine != 183L) {
-            return "ARCHITECTURE MISMATCH\n" +
-                "Expected: AArch64 (ARM64)\n" +
-                "Detected: ${elf.architecture}"
+            return "ARCHITECTURE MISMATCH\nExpected ARM64\nDetected ${elf.architecture}"
         }
 
         val stagedLibraries = stagingDir.listFiles()
-            ?.filter {
-                it.isFile && it.extension == "so" && it.length() > 0
-            }
+            ?.filter { it.isFile && it.extension == "so" && it.length() > 0 }
             ?.map { it.name }
-            ?.toSet()
-            ?: emptySet()
+            ?.toSet() ?: emptySet()
 
         val found = mutableListOf<String>()
         val system = mutableListOf<String>()
@@ -726,11 +706,8 @@ class MainActivity : Activity() {
         }
 
         val stagedFiles = stagingDir.listFiles()
-            ?.filter {
-                it.isFile && it.extension == "so" && it.length() > 0
-            }
-            ?.associateBy { it.name }
-            ?: emptyMap()
+            ?.filter { it.isFile && it.extension == "so" && it.length() > 0 }
+            ?.associateBy { it.name } ?: emptyMap()
 
         val scanned = linkedSetOf<String>()
         val staged = linkedSetOf<String>()
@@ -744,7 +721,6 @@ class MainActivity : Activity() {
 
         while (queue.isNotEmpty()) {
             val currentName = queue.removeFirst()
-
             if (!scanned.add(currentName)) continue
 
             val currentFile = stagedFiles[currentName]
@@ -758,16 +734,12 @@ class MainActivity : Activity() {
             val report = try {
                 readElf(currentFile)
             } catch (e: Exception) {
-                errors.add(
-                    "$currentName: ${e.javaClass.simpleName}: ${e.message}"
-                )
+                errors.add("$currentName: ${e.javaClass.simpleName}: ${e.message}")
                 continue
             }
 
             if (report.machine != 183L) {
-                errors.add(
-                    "$currentName: architecture mismatch (${report.architecture})"
-                )
+                errors.add("$currentName: architecture mismatch (${report.architecture})")
                 continue
             }
 
@@ -775,60 +747,37 @@ class MainActivity : Activity() {
                 when {
                     dependency in stagedFiles -> {
                         staged.add(dependency)
-                        edges.add(
-                            DependencyEdge(currentName, dependency, "FOUND")
-                        )
+                        edges.add(DependencyEdge(currentName, dependency, "FOUND"))
                         if (dependency !in scanned) queue.add(dependency)
                     }
-
                     dependency in ANDROID_SYSTEM_LIBS -> {
                         system.add(dependency)
-                        edges.add(
-                            DependencyEdge(
-                                currentName,
-                                dependency,
-                                "ANDROID SYSTEM"
-                            )
-                        )
+                        edges.add(DependencyEdge(currentName, dependency, "ANDROID SYSTEM"))
                     }
-
                     else -> {
                         missing.add(dependency)
-                        edges.add(
-                            DependencyEdge(
-                                currentName,
-                                dependency,
-                                "UNRESOLVED"
-                            )
-                        )
+                        edges.add(DependencyEdge(currentName, dependency, "UNRESOLVED"))
                     }
                 }
             }
         }
 
         return RecursiveResult(
-            scanned = scanned.toList(),
-            staged = staged.toList(),
-            system = system.toList(),
-            missing = missing.toList(),
-            errors = errors,
-            edges = edges
+            scanned.toList(), staged.toList(), system.toList(),
+            missing.toList(), errors, edges
         )
     }
 
     private fun startRecursiveResolver() {
         recursiveButton.isEnabled = false
         recursiveButton.text = "SCANNING..."
-        output.text =
-            "NEXORA STAGE 4C\n" +
-            "Menelusuri dependency bertingkat...\n\nMohon tunggu."
+        output.text = "NEXORA STAGE 4C\nMenelusuri dependency bertingkat..."
 
         Thread {
             val result = try {
                 buildRecursiveReport(recursiveDependencyScan())
             } catch (e: Exception) {
-                "STAGE 4C FAILED\n" +
-                    "${e.javaClass.simpleName}: ${e.message}"
+                "STAGE 4C FAILED\n${e.javaClass.simpleName}: ${e.message}"
             }
 
             runOnUiThread {
@@ -862,11 +811,8 @@ class MainActivity : Activity() {
             result.system.forEach { appendLine("[ANDROID SYSTEM] $it") }
             appendLine()
             appendLine("UNRESOLVED DEPENDENCIES: ${result.missing.size}")
-            if (result.missing.isEmpty()) {
-                appendLine("None")
-            } else {
-                result.missing.forEach { appendLine("[UNRESOLVED] $it") }
-            }
+            if (result.missing.isEmpty()) appendLine("None")
+            else result.missing.forEach { appendLine("[UNRESOLVED] $it") }
             appendLine()
             appendLine("DEPENDENCY GRAPH: $totalEdges edges")
             result.edges.forEach {
@@ -874,11 +820,8 @@ class MainActivity : Activity() {
             }
             appendLine()
             appendLine("ANALYSIS ERRORS: ${result.errors.size}")
-            if (result.errors.isEmpty()) {
-                appendLine("None")
-            } else {
-                result.errors.forEach { appendLine("[ERROR] $it") }
-            }
+            if (result.errors.isEmpty()) appendLine("None")
+            else result.errors.forEach { appendLine("[ERROR] $it") }
             appendLine()
             appendLine("SUMMARY")
             appendLine("Scanned libraries: ${result.scanned.size}")
@@ -891,13 +834,10 @@ class MainActivity : Activity() {
             appendLine(
                 if (result.missing.isEmpty() && result.errors.isEmpty())
                     "RECURSIVE STATIC SCAN: COMPLETE"
-                else
-                    "RECURSIVE STATIC SCAN: NEEDS REVIEW"
+                else "RECURSIVE STATIC SCAN: NEEDS REVIEW"
             )
             appendLine()
-            appendLine("IMPORTANT:")
-            appendLine("This is static ELF dependency analysis.")
-            appendLine("System libraries are classified using an allowlist.")
+            appendLine("Static ELF dependency analysis only.")
             appendLine("Android linker namespace access is not verified.")
             appendLine("No native library was loaded.")
             appendLine("Minecraft has not been launched.")
@@ -907,20 +847,13 @@ class MainActivity : Activity() {
     private fun startRuntimeLinkerTest() {
         runtimeButton.isEnabled = false
         runtimeButton.text = "TESTING LINKER..."
-        output.text =
-            "NEXORA STAGE 5A\nANDROID RUNTIME LINKER TEST\n\n" +
-                "Memeriksa akses Android Linker..."
+        output.text = "NEXORA STAGE 5A\nANDROID RUNTIME LINKER TEST..."
 
         Thread {
             val result = try {
                 nativeCoreStatus()
-            } catch (e: UnsatisfiedLinkError) {
-                "NEXORA STAGE 5A\n\nNATIVE LINKER TEST FAILED\n\n" +
-                    "JNI ERROR:\n${e.message}\n\n" +
-                    "Pastikan native-lib.cpp sudah diperbarui."
             } catch (e: Exception) {
-                "NEXORA STAGE 5A\nTEST FAILED\n" +
-                    "${e.javaClass.simpleName}: ${e.message}"
+                "NEXORA STAGE 5A FAILED\n${e.javaClass.simpleName}: ${e.message}"
             }
 
             runOnUiThread {
@@ -934,9 +867,6 @@ class MainActivity : Activity() {
     private fun startStage5B() {
         stage5bButton.isEnabled = false
         stage5bButton.text = "TESTING STAGED LIBRARY..."
-        output.text =
-            "NEXORA STAGE 5B\nSTAGED LIBRARY LINKER TEST\n\n" +
-                "Memeriksa libc++_shared.so..."
 
         Thread {
             val result = try {
@@ -955,8 +885,7 @@ class MainActivity : Activity() {
                 val stagedNames = stagingDir.listFiles()
                     ?.filter { it.isFile && it.extension == "so" }
                     ?.map { it.name }
-                    ?.toSet()
-                    ?: emptySet()
+                    ?.toSet() ?: emptySet()
 
                 val missing = elf.dependencies.distinct().filter {
                     it !in stagedNames && it !in ANDROID_SYSTEM_LIBS
@@ -967,18 +896,14 @@ class MainActivity : Activity() {
                 }
 
                 nativeStage5B(library.absolutePath)
-            } catch (e: UnsatisfiedLinkError) {
-                "NATIVE LINKER ERROR\n${e.message}"
             } catch (e: Exception) {
-                "NEXORA STAGE 5B\n\nTEST FAILED\n" +
-                    "${e.javaClass.simpleName}: ${e.message}"
+                "NEXORA STAGE 5B FAILED\n${e.javaClass.simpleName}: ${e.message}"
             }
 
             runOnUiThread {
                 output.text = result
                 stage5bButton.isEnabled = true
-                stage5bButton.text =
-                    "STAGE 5B - STAGED LIBRARY LINKER TEST"
+                stage5bButton.text = "STAGE 5B - STAGED LIBRARY LINKER TEST"
             }
         }.start()
     }
@@ -986,9 +911,6 @@ class MainActivity : Activity() {
     private fun startStage5C() {
         stage5cButton.isEnabled = false
         stage5cButton.text = "ANALYZING SYMBOLS..."
-        output.text =
-            "NEXORA STAGE 5C\nELF SYMBOL ANALYSIS\n\n" +
-                "Memeriksa dynamic symbols..."
 
         Thread {
             val result = try {
@@ -1016,17 +938,13 @@ class MainActivity : Activity() {
                     appendLine("================================")
                     appendLine(cppResult)
                     appendLine()
-                    appendLine("================================")
                     appendLine("STAGE 5C FINISHED")
-                    appendLine("================================")
-                    appendLine()
                     appendLine("Static symbol inspection only.")
                     appendLine("No Minecraft library was loaded.")
                     appendLine("No symbols were modified.")
                 }
             } catch (e: Exception) {
-                "NEXORA STAGE 5C FAILED\n" +
-                    "${e.javaClass.simpleName}: ${e.message}"
+                "NEXORA STAGE 5C FAILED\n${e.javaClass.simpleName}: ${e.message}"
             }
 
             runOnUiThread {
@@ -1037,43 +955,66 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // STAGE 5D: SYMBOL COMPATIBILITY ANALYSIS
     private fun startStage5D() {
         stage5dButton.isEnabled = false
         stage5dButton.text = "CHECKING SYMBOLS..."
-
-        output.text =
-            "NEXORA STAGE 5D\n" +
-            "SYMBOL COMPATIBILITY ANALYSIS\n\n" +
-            "Memeriksa kompatibilitas..."
 
         Thread {
             val result = try {
                 SymbolCompatibilityAnalyzer.analyze(stagingDir)
             } catch (e: Exception) {
-                "NEXORA STAGE 5D FAILED\n" +
-                    "${e.javaClass.simpleName}: ${e.message}"
+                "NEXORA STAGE 5D FAILED\n${e.javaClass.simpleName}: ${e.message}"
             }
 
             runOnUiThread {
                 output.text = result
                 stage5dButton.isEnabled = true
-                stage5dButton.text =
-                    "STAGE 5D - SYMBOL COMPATIBILITY"
+                stage5dButton.text = "STAGE 5D - SYMBOL COMPATIBILITY"
+            }
+        }.start()
+    }
+
+    // STAGE 5E: ANDROID SYSTEM SYMBOL VERIFICATION
+    private fun startStage5E() {
+        stage5eButton.isEnabled = false
+        stage5eButton.text = "CHECKING SYSTEM SYMBOLS..."
+        output.text = "NEXORA STAGE 5E\nPreparing symbol verification..."
+
+        Thread {
+            val result = try {
+                val symbols =
+                    SymbolCompatibilityAnalyzer.getUnmatchedSymbols(stagingDir)
+
+                if (symbols.isEmpty()) {
+                    "STAGE 5E CANCELLED\nNo unmatched symbols to check."
+                } else {
+                    nativeSystemSymbolCheck(symbols.toTypedArray())
+                }
+            } catch (e: Exception) {
+                "NEXORA STAGE 5E FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                stage5eButton.isEnabled = true
+                stage5eButton.text = "STAGE 5E - SYSTEM SYMBOL CHECK"
             }
         }.start()
     }
 
     private fun formatBytes(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
-        return String.format(
-            java.util.Locale.US,
-            "%.1f MB",
-            mb
-        )
+        return String.format(java.util.Locale.US, "%.1f MB", mb)
     }
 
     private external fun nativeCoreStatus(): String
 
-    private external fun nativeStage5B(libraryPath: String): String
+    private external fun nativeStage5B(
+        libraryPath: String
+    ): String
+
+    private external fun nativeSystemSymbolCheck(
+        symbols: Array<String>
+    ): String
 }
