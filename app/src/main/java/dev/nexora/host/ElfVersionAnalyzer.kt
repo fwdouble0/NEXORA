@@ -1,3 +1,4 @@
+
 package dev.nexora.host
 
 import java.io.File
@@ -51,7 +52,7 @@ object ElfVersionAnalyzer {
             "ELF tidak ditemukan atau terlalu kecil"
         }
 
-        RandomAccessFile(file, "r").use { raf ->
+        return RandomAccessFile(file, "r").use { raf ->
 
             val fileLength = raf.length()
 
@@ -161,6 +162,7 @@ object ElfVersionAnalyzer {
             }
 
             val shstr = sections[shstrndx]
+
             require(shstr.size <= 64L * 1024 * 1024) {
                 "Section string table terlalu besar"
             }
