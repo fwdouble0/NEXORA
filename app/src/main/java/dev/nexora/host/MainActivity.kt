@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private lateinit var resolverButton: Button
     private lateinit var recursiveButton: Button
     private lateinit var runtimeButton: Button
+    private lateinit var stage5bButton: Button
 
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
@@ -67,7 +68,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 5A"
+            text = "BEDROCK HOST RUNTIME • STAGE 5B"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
@@ -103,6 +104,12 @@ class MainActivity : Activity() {
             setOnClickListener { startRuntimeLinkerTest() }
         }
 
+        stage5bButton = Button(this).apply {
+            text = "STAGE 5B - STAGED LIBRARY LINKER TEST"
+            isAllCaps = false
+            setOnClickListener { startStage5B() }
+        }
+
         output = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.rgb(220, 225, 235))
@@ -117,6 +124,7 @@ class MainActivity : Activity() {
         root.addView(resolverButton)
         root.addView(recursiveButton)
         root.addView(runtimeButton)
+        root.addView(stage5bButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -983,6 +991,61 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun startStage5B() {
+        stage5bButton.isEnabled = false
+        stage5bButton.text = "TESTING STAGED LIBRARY..."
+
+        output.text =
+            "NEXORA STAGE 5B\n" +
+            "STAGED LIBRARY LINKER TEST\n\n" +
+            "Memeriksa libc++_shared.so..."
+
+        Thread {
+            val result = try {
+                val library = File(stagingDir, "libc++_shared.so")
+
+                if (!library.isFile || library.length() <= 0) {
+                    error("libc++_shared.so tidak ditemukan. Jalankan Stage 3.")
+                }
+
+                val elf = readElf(library)
+
+                if (elf.machine != 183L) {
+                    error("Architecture mismatch: ${elf.architecture}")
+                }
+
+                val stagedNames = stagingDir.listFiles()
+                    ?.filter { it.isFile && it.extension == "so" }
+                    ?.map { it.name }
+                    ?.toSet()
+                    ?: emptySet()
+
+                val missing = elf.dependencies.distinct().filter {
+                    it !in stagedNames && it !in ANDROID_SYSTEM_LIBS
+                }
+
+                if (missing.isNotEmpty()) {
+                    error("Dependency belum terpetakan: ${missing.joinToString()}")
+                }
+
+                nativeStage5B(library.absolutePath)
+            } catch (e: UnsatisfiedLinkError) {
+                "NATIVE LINKER ERROR\n${e.message}"
+            } catch (e: Exception) {
+                "NEXORA STAGE 5B\n\n" +
+                    "TEST FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                stage5bButton.isEnabled = true
+                stage5bButton.text =
+                    "STAGE 5B - STAGED LIBRARY LINKER TEST"
+            }
+        }.start()
+    }
+
     private fun formatBytes(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
         return String.format(
@@ -993,4 +1056,8 @@ class MainActivity : Activity() {
     }
 
     private external fun nativeCoreStatus(): String
+
+    private external fun nativeStage5B(
+        libraryPath: String
+    ): String
 }
