@@ -14,6 +14,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.util.zip.ZipFile
 
 class MainActivity : Activity() {
@@ -29,6 +30,7 @@ class MainActivity : Activity() {
 
     private lateinit var output: TextView
     private lateinit var stageButton: Button
+    private lateinit var elfButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,7 +49,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 3"
+            text = "BEDROCK HOST RUNTIME • STAGE 4A"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
@@ -57,6 +59,12 @@ class MainActivity : Activity() {
             text = "STAGE ARM64 LIBRARIES"
             isAllCaps = false
             setOnClickListener { startStaging() }
+        }
+
+        elfButton = Button(this).apply {
+            text = "ANALYZE ELF LIBRARIES"
+            isAllCaps = false
+            setOnClickListener { startElfAnalysis() }
         }
 
         output = TextView(this).apply {
@@ -69,6 +77,7 @@ class MainActivity : Activity() {
         root.addView(title)
         root.addView(subtitle)
         root.addView(stageButton)
+        root.addView(elfButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -169,7 +178,9 @@ class MainActivity : Activity() {
                 appendLine("Belum dilakukan.")
                 appendLine()
                 appendLine("Tujuan:")
-                appendLine(File(filesDir, "nexora/staging/arm64-v8a").absolutePath)
+                appendLine(
+                    File(filesDir, "nexora/staging/arm64-v8a").absolutePath
+                )
                 appendLine()
                 appendLine("Tekan tombol STAGE ARM64 LIBRARIES untuk memulai.")
             }
@@ -181,7 +192,6 @@ class MainActivity : Activity() {
     private fun startStaging() {
         stageButton.isEnabled = false
         stageButton.text = "STAGING..."
-
         output.text = "Menyiapkan library Minecraft..."
 
         Thread {
@@ -296,10 +306,7 @@ class MainActivity : Activity() {
             }
         }
 
-        val minecraftLib = File(
-            destination,
-            "libminecraftpe.so"
-        )
+        val minecraftLib = File(destination, "libminecraftpe.so")
 
         report.appendLine()
         report.appendLine("STAGING SELESAI")
@@ -318,6 +325,244 @@ class MainActivity : Activity() {
         report.appendLine("Belum dimuat atau dijalankan.")
 
         return report.toString()
+    }
+
+    private fun startElfAnalysis() {
+        elfButton.isEnabled = false
+        elfButton.text = "ANALYZING..."
+        output.text = "NEXORA ELF ANALYZER\nMemeriksa library..."
+
+        Thread {
+            val result = try {
+                analyzeMinecraftElf()
+            } catch (e: Exception) {
+                "ELF ANALYSIS FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                elfButton.isEnabled = true
+                elfButton.text = "ANALYZE ELF LIBRARIES"
+            }
+        }.start()
+    }
+
+    private fun analyzeMinecraftElf(): String {
+        val file = File(
+            filesDir,
+            "nexora/staging/arm64-v8a/libminecraftpe.so"
+        )
+
+        if (!file.isFile || file.length() < 64) {
+            return "LIBRARY NOT FOUND\nJalankan Stage 3 terlebih dahulu."
+        }
+
+        RandomAccessFile(file, "r").use { raf ->
+
+            val fileSize = raf.length()
+
+            fun validRange(offset: Long, size: Long): Boolean {
+                return offset >= 0 && size >= 0 &&
+                    offset <= fileSize &&
+                    size <= fileSize - offset
+            }
+
+            fun u16(offset: Long): Long {
+                if (!validRange(offset, 2)) error("ELF truncated")
+                raf.seek(offset)
+                val a = raf.read()
+                val b = raf.read()
+                return (a or (b shl 8)).toLong()
+            }
+
+            fun u32(offset: Long): Long {
+                if (!validRange(offset, 4)) error("ELF truncated")
+                raf.seek(offset)
+                var value = 0L
+                repeat(4) { i ->
+                    val b = raf.read()
+                    if (b < 0) error("ELF truncated")
+                    value = value or (b.toLong() shl (i * 8))
+                }
+                return value
+            }
+
+            fun u64(offset: Long): Long {
+                if (!validRange(offset, 8)) error("ELF truncated")
+                raf.seek(offset)
+                var value = 0L
+                repeat(8) { i ->
+                    val b = raf.read()
+                    if (b < 0) error("ELF truncated")
+                    value = value or (b.toLong() shl (i * 8))
+                }
+                return value
+            }
+
+            raf.seek(0)
+            val magic = ByteArray(4)
+            raf.readFully(magic)
+
+            if (!magic.contentEquals(
+                    byteArrayOf(0x7F, 0x45, 0x4C, 0x46)
+                )
+            ) {
+                return "INVALID ELF FILE"
+            }
+
+            val elfClass = u16(4)
+            val encoding = u16(5)
+            val machine = u16(18)
+
+            if (elfClass != 2L || encoding != 1L) {
+                return "UNSUPPORTED ELF FORMAT\nELF64 little-endian diperlukan."
+            }
+
+            val arch = when (machine) {
+                183L -> "AArch64 (ARM64)"
+                62L -> "x86_64"
+                3L -> "x86"
+                40L -> "ARM"
+                else -> "Unknown ($machine)"
+            }
+
+            val phoff = u64(32)
+            val phentsize = u16(54)
+            val phnum = u16(56)
+
+            if (phentsize < 56 || phnum > 4096) {
+                error("Invalid program header table")
+            }
+
+            if (!validRange(phoff, phentsize * phnum)) {
+                error("Program header outside file")
+            }
+
+            data class Segment(
+                val type: Long,
+                val offset: Long,
+                val vaddr: Long,
+                val filesz: Long
+            )
+
+            val segments = mutableListOf<Segment>()
+
+            repeat(phnum.toInt()) { i ->
+                val base = phoff + i.toLong() * phentsize
+                val type = u32(base)
+                val offset = u64(base + 8)
+                val vaddr = u64(base + 16)
+                val filesz = u64(base + 32)
+
+                if (!validRange(offset, filesz)) {
+                    error("Invalid ELF segment")
+                }
+
+                segments.add(Segment(type, offset, vaddr, filesz))
+            }
+
+            val dynamic = segments.firstOrNull {
+                it.type == 2L
+            } ?: return "ELF VALID\nArchitecture: $arch\n" +
+                "Dynamic section not found."
+
+            var strtab = -1L
+            var strsz = 0L
+            val neededOffsets = mutableListOf<Long>()
+            var sonameOffset: Long? = null
+
+            var pos = 0L
+
+            while (pos + 16 <= dynamic.filesz) {
+                val entry = dynamic.offset + pos
+                val tag = u64(entry)
+                val value = u64(entry + 8)
+
+                when (tag) {
+                    0L -> break
+                    1L -> neededOffsets.add(value)
+                    5L -> strtab = value
+                    10L -> strsz = value
+                    14L -> sonameOffset = value
+                }
+
+                pos += 16
+            }
+
+            if (strtab < 0 || strsz <= 0 || strsz > fileSize) {
+                return "ELF VALID\nArchitecture: $arch\n" +
+                    "String table not found."
+            }
+
+            val stringFileOffset = segments.firstNotNullOfOrNull { segment ->
+                if (segment.type == 1L &&
+                    strtab >= segment.vaddr &&
+                    strtab - segment.vaddr < segment.filesz
+                ) {
+                    segment.offset + (strtab - segment.vaddr)
+                } else {
+                    null
+                }
+            } ?: error("Cannot map ELF string table")
+
+            if (!validRange(stringFileOffset, strsz)) {
+                error("Invalid string table range")
+            }
+
+            fun readString(index: Long): String {
+                if (index < 0 || index >= strsz) {
+                    error("Invalid string index")
+                }
+
+                val start = stringFileOffset + index
+                val maxLength = minOf(4096L, strsz - index)
+
+                raf.seek(start)
+                val bytes = java.io.ByteArrayOutputStream()
+
+                for (i in 0 until maxLength) {
+                    val b = raf.read()
+                    if (b < 0 || b == 0) break
+                    bytes.write(b)
+                }
+
+                return bytes.toByteArray().toString(Charsets.UTF_8)
+            }
+
+            val dependencies = neededOffsets.map { readString(it) }
+            val soname = sonameOffset?.let { readString(it) }
+
+            return buildString {
+                appendLine("NEXORA STAGE 4A")
+                appendLine("ELF ANALYSIS COMPLETE")
+                appendLine()
+                appendLine("FILE: ${file.name}")
+                appendLine("SIZE: ${formatBytes(file.length())}")
+                appendLine("ELF CLASS: ELF64")
+                appendLine("ENDIAN: Little-endian")
+                appendLine("ARCHITECTURE: $arch")
+                appendLine("MACHINE ID: $machine")
+                appendLine()
+                appendLine("SONAME: ${soname ?: "Not specified"}")
+                appendLine()
+                appendLine("DT_NEEDED DEPENDENCIES")
+                appendLine("Total: ${dependencies.size}")
+                appendLine()
+
+                if (dependencies.isEmpty()) {
+                    appendLine("No dependencies listed.")
+                } else {
+                    dependencies.forEach {
+                        appendLine("• $it")
+                    }
+                }
+
+                appendLine()
+                appendLine("Library analyzed only.")
+                appendLine("No native library was loaded.")
+            }
+        }
     }
 
     private fun formatBytes(bytes: Long): String {
