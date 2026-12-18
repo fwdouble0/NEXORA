@@ -32,59 +32,57 @@ object ElfSymbolAnalyzer {
                 }
             }
 
-            fun u16(offset: Long): Long {
-                check(offset, 2)
-                raf.seek(offset)
-                val a = raf.read()
-                val b = raf.read()
-                require(a >= 0 && b >= 0)
-                return (a or (b shl 8)).toLong()
-            }
+            fun readU16(data: ByteArray, p: Int): Long =
+                (data[p].toInt() and 255).toLong() or
+                ((data[p + 1].toInt() and 255).toLong() shl 8)
 
-            fun u32(offset: Long): Long {
-                check(offset, 4)
-                raf.seek(offset)
+            fun readU32(data: ByteArray, p: Int): Long {
                 var v = 0L
-                repeat(4) { i ->
-                    val b = raf.read()
-                    require(b >= 0)
-                    v = v or (b.toLong() shl (8 * i))
+                repeat(4) {
+                    v = v or
+                        ((data[p + it].toInt() and 255).toLong() shl (it * 8))
                 }
                 return v
             }
 
-            fun u64(offset: Long): Long {
-                check(offset, 8)
-                raf.seek(offset)
+            fun readU64(data: ByteArray, p: Int): Long {
                 var v = 0L
-                repeat(8) { i ->
-                    val b = raf.read()
-                    require(b >= 0)
-                    v = v or (b.toLong() shl (8 * i))
+                repeat(8) {
+                    v = v or
+                        ((data[p + it].toInt() and 255).toLong() shl (it * 8))
                 }
                 return v
             }
 
-            val magic = ByteArray(4)
-            raf.seek(0)
-            raf.readFully(magic)
-
-            require(magic.contentEquals(
-                byteArrayOf(0x7f, 0x45, 0x4c, 0x46)
-            )) { "Invalid ELF magic" }
-
-            raf.seek(4)
-            require(raf.read() == 2 && raf.read() == 1) {
-                "ELF64 Little-endian diperlukan"
+            fun readAt(offset: Long, size: Int): ByteArray {
+                check(offset, size.toLong())
+                val data = ByteArray(size)
+                raf.seek(offset)
+                raf.readFully(data)
+                return data
             }
 
-            require(u16(18) == 183L) {
+            val header = readAt(0, 64)
+
+            require(
+                header[0] == 0x7f.toByte() &&
+                header[1] == 0x45.toByte() &&
+                header[2] == 0x4c.toByte() &&
+                header[3] == 0x46.toByte()
+            ) { "Invalid ELF magic" }
+
+            require(
+                header[4].toInt() == 2 &&
+                header[5].toInt() == 1
+            ) { "ELF64 Little-endian diperlukan" }
+
+            require(readU16(header, 18) == 183L) {
                 "Library bukan ARM64"
             }
 
-            val shoff = u64(40)
-            val shentsize = u16(58)
-            val shnum = u16(60)
+            val shoff = readU64(header, 40)
+            val shentsize = readU16(header, 58)
+            val shnum = readU16(header, 60)
 
             require(shentsize >= 64 && shnum in 1..8192) {
                 "Section header tidak valid"
@@ -104,14 +102,15 @@ object ElfSymbolAnalyzer {
 
             repeat(shnum.toInt()) { i ->
                 val base = shoff + i.toLong() * shentsize
+                val raw = readAt(base, 64)
 
                 sections.add(
                     Section(
-                        type = u32(base + 4),
-                        offset = u64(base + 24),
-                        size = u64(base + 32),
-                        link = u32(base + 40),
-                        entsize = u64(base + 56)
+                        type = readU32(raw, 4),
+                        offset = readU64(raw, 24),
+                        size = readU64(raw, 32),
+                        link = readU32(raw, 40),
+                        entsize = readU64(raw, 56)
                     )
                 )
             }
@@ -154,51 +153,98 @@ object ElfSymbolAnalyzer {
                     "Symbol count terlalu besar"
                 }
 
-                fun readName(index: Long): String {
-                    require(index < strings.size)
-                    val start = strings.offset + index
-                    check(start, 1)
-
-                    raf.seek(start)
-                    val bytes = ArrayList<Byte>()
-
-                    repeat(minOf(4096L, strings.size - index).toInt()) {
-                        val b = raf.read()
-                        if (b <= 0) return@repeat
-                        bytes.add(b.toByte())
-                    }
-
-                    return bytes.toByteArray().toString(Charsets.UTF_8)
-                        .trimEnd('\u0000')
+                // Cache string table agar tidak membaca disk
+                // berulang kali untuk setiap symbol.
+                require(strings.size <= 64L * 1024 * 1024) {
+                    "String table terlalu besar"
                 }
 
-                repeat(count.toInt()) { i ->
-                    val base = section.offset + i.toLong() * section.entsize
+                val stringData = readAt(
+                    strings.offset,
+                    strings.size.toInt()
+                )
 
-                    val nameIndex = u32(base)
-                    val info = u16(base + 4)
-                    val shndx = u16(base + 6)
-                    val binding = info shr 4
-
-                    if (nameIndex == 0L) return@repeat
-
-                    val name = readName(nameIndex)
-                    if (name.isEmpty()) return@repeat
-
-                    total++
-
-                    if (shndx == 0L) {
-                        undefined++
-                        if (imports.size < 40) imports.add(name)
-                    } else {
-                        defined++
-                        if (binding == 1L || binding == 2L) {
-                            if (exports.size < 40) exports.add(name)
-                        }
+                fun readName(index: Long): String {
+                    if (index <= 0 || index >= stringData.size) {
+                        return ""
                     }
 
-                    if (binding == 1L) global++
-                    if (binding == 2L) weak++
+                    val start = index.toInt()
+                    var end = start
+                    val limit = minOf(
+                        stringData.size,
+                        start + 4096
+                    )
+
+                    while (end < limit &&
+                        stringData[end].toInt() != 0) {
+                        end++
+                    }
+
+                    return String(
+                        stringData,
+                        start,
+                        end - start,
+                        Charsets.UTF_8
+                    )
+                }
+
+                // Membaca tabel simbol secara berkelompok.
+                val batchEntries = 2048L
+                var position = 0L
+
+                while (position < count) {
+                    val entries = minOf(
+                        batchEntries,
+                        count - position
+                    )
+
+                    val byteCount = entries * section.entsize
+
+                    require(byteCount <= Int.MAX_VALUE) {
+                        "Batch symbol terlalu besar"
+                    }
+
+                    val batch = readAt(
+                        section.offset +
+                            position * section.entsize,
+                        byteCount.toInt()
+                    )
+
+                    repeat(entries.toInt()) { i ->
+                        val base = (i * section.entsize).toInt()
+
+                        val nameIndex = readU32(batch, base)
+                        val info = batch[base + 4].toInt() and 255
+                        val shndx = readU16(batch, base + 6)
+                        val binding = info shr 4
+
+                        if (nameIndex == 0L) return@repeat
+
+                        val name = readName(nameIndex)
+                        if (name.isEmpty()) return@repeat
+
+                        total++
+
+                        if (shndx == 0L) {
+                            undefined++
+                            if (imports.size < 40) {
+                                imports.add(name)
+                            }
+                        } else {
+                            defined++
+                            if (binding == 1 || binding == 2) {
+                                if (exports.size < 40) {
+                                    exports.add(name)
+                                }
+                            }
+                        }
+
+                        if (binding == 1) global++
+                        if (binding == 2) weak++
+                    }
+
+                    position += entries
                 }
             }
 
