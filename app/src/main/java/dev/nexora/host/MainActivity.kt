@@ -15,6 +15,7 @@ import android.widget.TextView
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.util.ArrayDeque
 import java.util.zip.ZipFile
 
 class MainActivity : Activity() {
@@ -42,6 +43,7 @@ class MainActivity : Activity() {
     private lateinit var stageButton: Button
     private lateinit var elfButton: Button
     private lateinit var resolverButton: Button
+    private lateinit var recursiveButton: Button
 
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
@@ -63,7 +65,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 4B"
+            text = "BEDROCK HOST RUNTIME • STAGE 4C"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
@@ -87,6 +89,12 @@ class MainActivity : Activity() {
             setOnClickListener { startDependencyResolver() }
         }
 
+        recursiveButton = Button(this).apply {
+            text = "RECURSIVE DEPENDENCY SCAN"
+            isAllCaps = false
+            setOnClickListener { startRecursiveResolver() }
+        }
+
         output = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.rgb(220, 225, 235))
@@ -99,6 +107,7 @@ class MainActivity : Activity() {
         root.addView(stageButton)
         root.addView(elfButton)
         root.addView(resolverButton)
+        root.addView(recursiveButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -339,7 +348,7 @@ class MainActivity : Activity() {
 
     private fun readElf(file: File): ElfReport {
         if (!file.isFile || file.length() < 64) {
-            error("Library tidak ditemukan atau terlalu kecil.")
+            error("Library tidak ditemukan atau terlalu kecil: ${file.name}")
         }
 
         RandomAccessFile(file, "r").use { raf ->
@@ -393,7 +402,7 @@ class MainActivity : Activity() {
                     byteArrayOf(0x7F, 0x45, 0x4C, 0x46)
                 )
             ) {
-                error("Invalid ELF file")
+                error("Invalid ELF file: ${file.name}")
             }
 
             raf.seek(4)
@@ -402,7 +411,7 @@ class MainActivity : Activity() {
             val machine = u16(18)
 
             if (elfClass != 2 || encoding != 1) {
-                error("Unsupported ELF format")
+                error("Unsupported ELF format: ${file.name}")
             }
 
             val arch = when (machine) {
@@ -479,7 +488,7 @@ class MainActivity : Activity() {
             }
 
             if (strtab < 0 || strsz <= 0 || strsz > fileSize) {
-                error("ELF string table not found")
+                error("ELF string table not found: ${file.name}")
             }
 
             val stringFileOffset =
@@ -492,7 +501,7 @@ class MainActivity : Activity() {
                     } else {
                         null
                     }
-                } ?: error("Cannot map ELF string table")
+                } ?: error("Cannot map ELF string table: ${file.name}")
 
             if (!validRange(stringFileOffset, strsz)) {
                 error("Invalid string table range")
@@ -631,17 +640,9 @@ class MainActivity : Activity() {
 
         for (dependency in elf.dependencies.distinct()) {
             when {
-                dependency in stagedLibraries -> {
-                    found.add(dependency)
-                }
-
-                dependency in ANDROID_SYSTEM_LIBS -> {
-                    system.add(dependency)
-                }
-
-                else -> {
-                    missing.add(dependency)
-                }
+                dependency in stagedLibraries -> found.add(dependency)
+                dependency in ANDROID_SYSTEM_LIBS -> system.add(dependency)
+                else -> missing.add(dependency)
             }
         }
 
@@ -656,45 +657,263 @@ class MainActivity : Activity() {
             appendLine("ARCHITECTURE: ${elf.architecture}")
             appendLine("TOTAL DEPENDENCIES: $total")
             appendLine()
+            appendLine("STAGED LIBRARIES: ${found.size}")
+            found.forEach { appendLine("[FOUND] $it") }
+            appendLine()
+            appendLine("ANDROID SYSTEM LIBRARIES: ${system.size}")
+            system.forEach { appendLine("[ANDROID SYSTEM] $it") }
+            appendLine()
+            appendLine("MISSING LIBRARIES: ${missing.size}")
+            missing.forEach { appendLine("[MISSING] $it") }
+            appendLine()
+            appendLine("Resolved: $resolved/$total")
+            appendLine("STATIC DEPENDENCY CHECK: " +
+                if (missing.isEmpty()) "COMPLETE" else "INCOMPLETE")
+            appendLine()
+            appendLine("Static check only.")
+            appendLine("No native library was loaded.")
+            appendLine("Minecraft has not been launched.")
+        }
+    }
+
+    // STAGE 4C
+
+    private data class DependencyEdge(
+        val from: String,
+        val to: String,
+        val status: String
+    )
+
+    private data class RecursiveResult(
+        val scanned: List<String>,
+        val staged: List<String>,
+        val system: List<String>,
+        val missing: List<String>,
+        val errors: List<String>,
+        val edges: List<DependencyEdge>
+    )
+
+    private fun recursiveDependencyScan(): RecursiveResult {
+        val rootName = "libminecraftpe.so"
+        val rootFile = File(stagingDir, rootName)
+
+        if (!rootFile.isFile) {
+            error("libminecraftpe.so tidak ditemukan. Jalankan Stage 3.")
+        }
+
+        val stagedFiles = stagingDir.listFiles()
+            ?.filter {
+                it.isFile &&
+                    it.extension == "so" &&
+                    it.length() > 0
+            }
+            ?.associateBy { it.name }
+            ?: emptyMap()
+
+        val scanned = linkedSetOf<String>()
+        val staged = linkedSetOf<String>()
+        val system = linkedSetOf<String>()
+        val missing = linkedSetOf<String>()
+        val errors = mutableListOf<String>()
+        val edges = mutableListOf<DependencyEdge>()
+
+        val queue = ArrayDeque<String>()
+        queue.add(rootName)
+
+        while (queue.isNotEmpty()) {
+            val currentName = queue.removeFirst()
+
+            if (!scanned.add(currentName)) {
+                continue
+            }
+
+            val currentFile = stagedFiles[currentName]
+                ?: if (currentName == rootName) rootFile else null
+
+            if (currentFile == null) {
+                missing.add(currentName)
+                continue
+            }
+
+            val report = try {
+                readElf(currentFile)
+            } catch (e: Exception) {
+                errors.add(
+                    "$currentName: ${e.javaClass.simpleName}: ${e.message}"
+                )
+                continue
+            }
+
+            if (report.machine != 183L) {
+                errors.add(
+                    "$currentName: architecture mismatch (${report.architecture})"
+                )
+                continue
+            }
+
+            for (dependency in report.dependencies.distinct()) {
+                when {
+                    dependency in stagedFiles -> {
+                        staged.add(dependency)
+                        edges.add(
+                            DependencyEdge(
+                                currentName,
+                                dependency,
+                                "FOUND"
+                            )
+                        )
+
+                        if (dependency !in scanned) {
+                            queue.add(dependency)
+                        }
+                    }
+
+                    dependency in ANDROID_SYSTEM_LIBS -> {
+                        system.add(dependency)
+                        edges.add(
+                            DependencyEdge(
+                                currentName,
+                                dependency,
+                                "ANDROID SYSTEM"
+                            )
+                        )
+                    }
+
+                    else -> {
+                        missing.add(dependency)
+                        edges.add(
+                            DependencyEdge(
+                                currentName,
+                                dependency,
+                                "UNRESOLVED"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        return RecursiveResult(
+            scanned = scanned.toList(),
+            staged = staged.toList(),
+            system = system.toList(),
+            missing = missing.toList(),
+            errors = errors,
+            edges = edges
+        )
+    }
+
+    private fun startRecursiveResolver() {
+        recursiveButton.isEnabled = false
+        recursiveButton.text = "SCANNING..."
+        output.text =
+            "NEXORA STAGE 4C\n" +
+            "Menelusuri dependency bertingkat...\n\n" +
+            "Mohon tunggu."
+
+        Thread {
+            val result = try {
+                buildRecursiveReport(recursiveDependencyScan())
+            } catch (e: Exception) {
+                "STAGE 4C FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                recursiveButton.isEnabled = true
+                recursiveButton.text = "RECURSIVE DEPENDENCY SCAN"
+            }
+        }.start()
+    }
+
+    private fun buildRecursiveReport(
+        result: RecursiveResult
+    ): String {
+        val totalEdges = result.edges.size
+        val resolvedEdges = result.edges.count {
+            it.status == "FOUND" ||
+                it.status == "ANDROID SYSTEM"
+        }
+
+        return buildString {
+            appendLine("NEXORA STAGE 4C")
+            appendLine("RECURSIVE DEPENDENCY SCAN COMPLETE")
+            appendLine()
+            appendLine("TARGET: libminecraftpe.so")
+            appendLine("ARCHITECTURE: AArch64 (ARM64)")
+            appendLine()
 
             appendLine("================================")
-            appendLine("STAGED LIBRARIES")
-            appendLine("FOUND: ${found.size}")
+            appendLine("SCANNED LIBRARIES")
+            appendLine("TOTAL: ${result.scanned.size}")
             appendLine("================================")
 
-            if (found.isEmpty()) {
+            result.scanned.forEach {
+                appendLine("[SCANNED] $it")
+            }
+
+            appendLine()
+            appendLine("================================")
+            appendLine("STAGED DEPENDENCIES")
+            appendLine("FOUND: ${result.staged.size}")
+            appendLine("================================")
+
+            result.staged.forEach {
+                appendLine("[FOUND] $it")
+            }
+
+            appendLine()
+            appendLine("================================")
+            appendLine("ANDROID SYSTEM DEPENDENCIES")
+            appendLine("CLASSIFIED: ${result.system.size}")
+            appendLine("================================")
+
+            result.system.forEach {
+                appendLine("[ANDROID SYSTEM] $it")
+            }
+
+            appendLine()
+            appendLine("================================")
+            appendLine("UNRESOLVED DEPENDENCIES")
+            appendLine("TOTAL: ${result.missing.size}")
+            appendLine("================================")
+
+            if (result.missing.isEmpty()) {
                 appendLine("None")
             } else {
-                found.forEach {
-                    appendLine("[FOUND] $it")
+                result.missing.forEach {
+                    appendLine("[UNRESOLVED] $it")
                 }
             }
 
             appendLine()
             appendLine("================================")
-            appendLine("ANDROID SYSTEM LIBRARIES")
-            appendLine("CLASSIFIED: ${system.size}")
+            appendLine("DEPENDENCY GRAPH")
+            appendLine("EDGES: $totalEdges")
             appendLine("================================")
 
-            if (system.isEmpty()) {
-                appendLine("None")
+            if (result.edges.isEmpty()) {
+                appendLine("No dependency edges found.")
             } else {
-                system.forEach {
-                    appendLine("[ANDROID SYSTEM] $it")
+                result.edges.forEach {
+                    appendLine(
+                        "${it.from} -> ${it.to} [${it.status}]"
+                    )
                 }
             }
 
             appendLine()
             appendLine("================================")
-            appendLine("MISSING LIBRARIES")
-            appendLine("MISSING: ${missing.size}")
+            appendLine("ANALYSIS ERRORS")
+            appendLine("TOTAL: ${result.errors.size}")
             appendLine("================================")
 
-            if (missing.isEmpty()) {
+            if (result.errors.isEmpty()) {
                 appendLine("None")
             } else {
-                missing.forEach {
-                    appendLine("[MISSING] $it")
+                result.errors.forEach {
+                    appendLine("[ERROR] $it")
                 }
             }
 
@@ -702,22 +921,25 @@ class MainActivity : Activity() {
             appendLine("================================")
             appendLine("SUMMARY")
             appendLine("================================")
-            appendLine("Resolved: $resolved/$total")
-            appendLine("Staged: ${found.size}")
-            appendLine("System: ${system.size}")
-            appendLine("Missing: ${missing.size}")
+            appendLine("Scanned libraries: ${result.scanned.size}")
+            appendLine("Staged dependencies: ${result.staged.size}")
+            appendLine("System dependencies: ${result.system.size}")
+            appendLine("Unresolved dependencies: ${result.missing.size}")
+            appendLine("Resolved edges: $resolvedEdges/$totalEdges")
+            appendLine("Analysis errors: ${result.errors.size}")
             appendLine()
 
-            if (missing.isEmpty()) {
-                appendLine("STATIC DEPENDENCY CHECK: COMPLETE")
+            if (result.missing.isEmpty() && result.errors.isEmpty()) {
+                appendLine("RECURSIVE STATIC SCAN: COMPLETE")
             } else {
-                appendLine("STATIC DEPENDENCY CHECK: INCOMPLETE")
+                appendLine("RECURSIVE STATIC SCAN: NEEDS REVIEW")
             }
 
             appendLine()
             appendLine("IMPORTANT:")
-            appendLine("This is a static dependency check.")
-            appendLine("It does not verify Android linker access.")
+            appendLine("This is static ELF dependency analysis.")
+            appendLine("System libraries are classified using an allowlist.")
+            appendLine("Android linker namespace access is not verified.")
             appendLine("No native library was loaded.")
             appendLine("Minecraft has not been launched.")
         }
