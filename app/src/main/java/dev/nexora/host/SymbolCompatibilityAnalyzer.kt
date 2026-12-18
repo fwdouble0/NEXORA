@@ -46,8 +46,10 @@ object SymbolCompatibilityAnalyzer {
             fun u32(b: ByteArray, p: Int): Long {
                 var v = 0L
                 repeat(4) {
-                    v = v or
-                        ((b[p + it].toInt() and 255).toLong() shl (it * 8))
+                    v = v or (
+                        (b[p + it].toInt() and 255).toLong()
+                            shl (it * 8)
+                    )
                 }
                 return v
             }
@@ -55,13 +57,17 @@ object SymbolCompatibilityAnalyzer {
             fun u64(b: ByteArray, p: Int): Long {
                 var v = 0L
                 repeat(8) {
-                    v = v or
-                        ((b[p + it].toInt() and 255).toLong() shl (it * 8))
+                    v = v or (
+                        (b[p + it].toInt() and 255).toLong()
+                            shl (it * 8)
+                    )
                 }
                 return v
             }
 
-            require(length >= 64) { "ELF terlalu kecil: ${file.name}" }
+            require(length >= 64) {
+                "ELF terlalu kecil: ${file.name}"
+            }
 
             val header = read(0, 64)
 
@@ -70,10 +76,14 @@ object SymbolCompatibilityAnalyzer {
                 header[1] == 0x45.toByte() &&
                 header[2] == 0x4c.toByte() &&
                 header[3] == 0x46.toByte()
-            ) { "Invalid ELF: ${file.name}" }
+            ) {
+                "Invalid ELF: ${file.name}"
+            }
 
-            require(header[4].toInt() == 2 &&
-                header[5].toInt() == 1) {
+            require(
+                header[4].toInt() == 2 &&
+                header[5].toInt() == 1
+            ) {
                 "ELF64 Little-endian diperlukan"
             }
 
@@ -126,8 +136,10 @@ object SymbolCompatibilityAnalyzer {
                     "Invalid string table: ${file.name}"
                 }
 
-                require(symbols.entsize >= 24 &&
-                    symbols.size % symbols.entsize == 0L) {
+                require(
+                    symbols.entsize >= 24 &&
+                    symbols.size % symbols.entsize == 0L
+                ) {
                     "Invalid symbol entries: ${file.name}"
                 }
 
@@ -156,8 +168,10 @@ object SymbolCompatibilityAnalyzer {
                         start + 4096
                     )
 
-                    while (end < limit &&
-                        stringData[end].toInt() != 0) {
+                    while (
+                        end < limit &&
+                        stringData[end].toInt() != 0
+                    ) {
                         end++
                     }
 
@@ -170,6 +184,7 @@ object SymbolCompatibilityAnalyzer {
                 }
 
                 val count = symbols.size / symbols.entsize
+
                 require(count <= 2_000_000) {
                     "Symbol count terlalu besar: ${file.name}"
                 }
@@ -177,7 +192,11 @@ object SymbolCompatibilityAnalyzer {
                 var position = 0L
 
                 while (position < count) {
-                    val entries = minOf(2048L, count - position)
+                    val entries = minOf(
+                        2048L,
+                        count - position
+                    )
+
                     val byteCount = entries * symbols.entsize
 
                     require(byteCount <= Int.MAX_VALUE)
@@ -209,8 +228,10 @@ object SymbolCompatibilityAnalyzer {
                                 imports.add(name)
                             }
                         } else {
-                            if ((binding == 1 || binding == 2) &&
-                                (visibility == 0 || visibility == 3)) {
+                            if (
+                                (binding == 1 || binding == 2) &&
+                                (visibility == 0 || visibility == 3)
+                            ) {
                                 exports.add(name)
                             }
                         }
@@ -222,6 +243,41 @@ object SymbolCompatibilityAnalyzer {
 
             return SymbolData(imports, exports)
         }
+    }
+
+    private fun findUnmatched(directory: File): List<String> {
+        val target = File(directory, "libminecraftpe.so")
+
+        require(target.isFile) {
+            "libminecraftpe.so tidak ditemukan. Jalankan Stage 3."
+        }
+
+        val dependencies = directory.listFiles()
+            ?.filter {
+                it.isFile &&
+                it.name.endsWith(".so") &&
+                it.name != target.name
+            }
+            .orEmpty()
+
+        val minecraft = parse(target)
+        val providers = linkedSetOf<String>()
+
+        for (file in dependencies) {
+            try {
+                providers.addAll(parse(file).exports)
+            } catch (_: Exception) {
+                // Library yang gagal dianalisis tidak dianggap provider.
+            }
+        }
+
+        return minecraft.imports
+            .filter { it !in providers }
+            .distinct()
+    }
+
+    fun getUnmatchedSymbols(directory: File): List<String> {
+        return findUnmatched(directory)
     }
 
     fun analyze(directory: File): String {
@@ -257,9 +313,7 @@ object SymbolCompatibilityAnalyzer {
                         }.add(file.name)
                     }
                 } catch (e: Exception) {
-                    errors.add(
-                        "${file.name}: ${e.message}"
-                    )
+                    errors.add("${file.name}: ${e.message}")
                 }
             }
 
@@ -325,30 +379,23 @@ object SymbolCompatibilityAnalyzer {
                 if (errors.isEmpty()) {
                     appendLine("None")
                 } else {
-                    errors.forEach {
-                        appendLine(it)
-                    }
+                    errors.forEach { appendLine(it) }
                 }
 
                 appendLine()
                 appendLine("STAGE 5D FINISHED")
                 appendLine()
-                appendLine(
-                    "Static name comparison only."
-                )
+                appendLine("Static name comparison only.")
                 appendLine(
                     "Unmatched symbols may be provided by Android system libraries."
                 )
                 appendLine(
                     "Symbol versions and runtime linker namespaces are not verified."
                 )
-                appendLine(
-                    "No Minecraft library was loaded."
-                )
+                appendLine("No Minecraft library was loaded.")
             }
         } catch (e: Exception) {
-            "STAGE 5D FAILED\n" +
-                "${e.javaClass.simpleName}: ${e.message}"
+            "STAGE 5D FAILED\n${e.javaClass.simpleName}: ${e.message}"
         }
     }
 }
