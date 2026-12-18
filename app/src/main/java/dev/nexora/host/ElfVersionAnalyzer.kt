@@ -136,10 +136,7 @@ object ElfVersionAnalyzer {
                 "Section header tidak valid"
             }
 
-            check(
-                shoff,
-                shentsize.toLong() * shnum
-            )
+            check(shoff, shentsize.toLong() * shnum)
 
             val sections = ArrayList<Section>()
 
@@ -163,10 +160,7 @@ object ElfVersionAnalyzer {
 
             val shstr = sections[shstrndx]
 
-            require(shstr.size <= 64L * 1024 * 1024) {
-                "Section string table terlalu besar"
-            }
-
+            require(shstr.size <= 64L * 1024 * 1024)
             check(shstr.offset, shstr.size)
 
             val sectionStrings = readAt(
@@ -221,18 +215,14 @@ object ElfVersionAnalyzer {
             // GNU version requirements.
             for (i in sections.indices) {
                 val section = sections[i]
-
                 if (section.type != SHT_GNU_VERNEED) continue
 
                 sectionsFound++
 
                 try {
-                    require(section.link < sections.size) {
-                        "Invalid verneed string-table link"
-                    }
+                    require(section.link < sections.size)
 
                     val strSection = sections[section.link.toInt()]
-
                     require(strSection.size <= 64L * 1024 * 1024)
                     check(strSection.offset, strSection.size)
 
@@ -248,16 +238,10 @@ object ElfVersionAnalyzer {
                         cursor + 16 <= section.size &&
                         records < 10000
                     ) {
-                        val raw = readAt(
-                            section.offset + cursor,
-                            16
-                        )
+                        val raw = readAt(section.offset + cursor, 16)
 
                         val count = u16(raw, 2)
-                        val fileName = readString(
-                            strings,
-                            u32(raw, 4)
-                        )
+                        val fileName = readString(strings, u32(raw, 4))
                         val auxOffset = u32(raw, 8)
                         val next = u32(raw, 12)
 
@@ -293,40 +277,31 @@ object ElfVersionAnalyzer {
                                 }
 
                                 auxRecords++
-
                                 if (auxNext == 0L) break
                                 auxCursor += auxNext
                             }
                         }
 
                         records++
-
                         if (next == 0L) break
                         cursor += next
                     }
-
                 } catch (e: Exception) {
-                    errors.add(
-                        "${sectionNames[i]}: ${e.message}"
-                    )
+                    errors.add("${sectionNames[i]}: ${e.message}")
                 }
             }
 
             // GNU version definitions.
             for (i in sections.indices) {
                 val section = sections[i]
-
                 if (section.type != SHT_GNU_VERDEF) continue
 
                 sectionsFound++
 
                 try {
-                    require(section.link < sections.size) {
-                        "Invalid verdef string-table link"
-                    }
+                    require(section.link < sections.size)
 
                     val strSection = sections[section.link.toInt()]
-
                     require(strSection.size <= 64L * 1024 * 1024)
                     check(strSection.offset, strSection.size)
 
@@ -342,10 +317,7 @@ object ElfVersionAnalyzer {
                         cursor + 20 <= section.size &&
                         records < 10000
                     ) {
-                        val raw = readAt(
-                            section.offset + cursor,
-                            20
-                        )
+                        val raw = readAt(section.offset + cursor, 20)
 
                         val index = u16(raw, 4) and 0x7fff
                         val count = u16(raw, 6)
@@ -353,8 +325,14 @@ object ElfVersionAnalyzer {
                         val next = u32(raw, 16)
 
                         if (auxOffset > 0 && count > 0) {
+                            val auxPosition = cursor + auxOffset
+
+                            require(auxPosition + 8 <= section.size) {
+                                "Invalid verdef auxiliary offset"
+                            }
+
                             val aux = readAt(
-                                section.offset + cursor + auxOffset,
+                                section.offset + auxPosition,
                                 8
                             )
 
@@ -366,46 +344,33 @@ object ElfVersionAnalyzer {
                             if (index > 1 && name.isNotEmpty()) {
                                 providedVersions.putIfAbsent(
                                     index,
-                                    VersionEntry(
-                                        index,
-                                        name,
-                                        file.name
-                                    )
+                                    VersionEntry(index, name, file.name)
                                 )
                             }
                         }
 
                         records++
-
                         if (next == 0L) break
                         cursor += next
                     }
-
                 } catch (e: Exception) {
-                    errors.add(
-                        "${sectionNames[i]}: ${e.message}"
-                    )
+                    errors.add("${sectionNames[i]}: ${e.message}")
                 }
             }
 
-            // Match GNU versym entries to their dynamic symbol table.
+            // Match GNU versym entries to dynamic symbols.
             for (dynIndex in dynsymSections) {
                 val dynsym = sections[dynIndex]
 
                 try {
-                    require(dynsym.link < sections.size) {
-                        "Invalid dynsym string-table link"
-                    }
+                    require(dynsym.link < sections.size)
 
                     require(
                         dynsym.entsize >= 24 &&
                         dynsym.size % dynsym.entsize == 0L
-                    ) {
-                        "Invalid dynsym entry size"
-                    }
+                    )
 
                     val strSection = sections[dynsym.link.toInt()]
-
                     require(strSection.size <= 64L * 1024 * 1024)
                     check(strSection.offset, strSection.size)
 
@@ -416,42 +381,30 @@ object ElfVersionAnalyzer {
 
                     val count = dynsym.size / dynsym.entsize
 
-                    require(count <= 2_000_000) {
-                        "Dynamic symbol count terlalu besar"
-                    }
+                    require(count <= 2_000_000)
 
                     val versymIndex = sections.indices.firstOrNull {
                         sections[it].type == SHT_GNU_VERSYM &&
                         sections[it].link == dynIndex.toLong()
                     }
 
-                    val versym = versymIndex?.let {
-                        sections[it]
-                    }
+                    val versym = versymIndex?.let { sections[it] }
 
                     if (versym != null) {
                         check(versym.offset, versym.size)
-
-                        require(versym.size >= count * 2) {
-                            "GNU versym lebih kecil dari dynsym"
-                        }
+                        require(versym.size >= count * 2)
                     }
 
                     var position = 0L
 
                     while (position < count) {
-                        val entries = minOf(
-                            2048L,
-                            count - position
-                        )
-
+                        val entries = minOf(2048L, count - position)
                         val bytes = entries * dynsym.entsize
 
                         require(bytes <= Int.MAX_VALUE)
 
                         val batch = readAt(
-                            dynsym.offset +
-                                position * dynsym.entsize,
+                            dynsym.offset + position * dynsym.entsize,
                             bytes.toInt()
                         )
 
@@ -460,21 +413,15 @@ object ElfVersionAnalyzer {
                                 versym.offset + position * 2,
                                 (entries * 2).toInt()
                             )
-                        } else {
-                            null
-                        }
+                        } else null
 
                         repeat(entries.toInt()) { j ->
                             val p = (j * dynsym.entsize).toInt()
-
                             val nameIndex = u32(batch, p)
+
                             if (nameIndex == 0L) return@repeat
 
-                            val name = readString(
-                                strings,
-                                nameIndex
-                            )
-
+                            val name = readString(strings, nameIndex)
                             if (name.isEmpty()) return@repeat
 
                             val shndx = u16(batch, p + 6)
@@ -510,11 +457,11 @@ object ElfVersionAnalyzer {
                             if (symbolResults.size < 300) {
                                 symbolResults.add(
                                     SymbolVersion(
-                                        name = name,
-                                        index = versionIndex,
-                                        hidden = hidden,
-                                        versionName = versionEntry?.name,
-                                        source = versionEntry?.source
+                                        name,
+                                        versionIndex,
+                                        hidden,
+                                        versionEntry?.name,
+                                        versionEntry?.source
                                     )
                                 )
                             }
@@ -522,24 +469,21 @@ object ElfVersionAnalyzer {
 
                         position += entries
                     }
-
                 } catch (e: Exception) {
-                    errors.add(
-                        "DYNSYM[$dynIndex]: ${e.message}"
-                    )
+                    errors.add("DYNSYM[$dynIndex]: ${e.message}")
                 }
             }
 
             Result(
-                fileName = file.name,
-                sectionsFound = sectionsFound,
-                dynamicSymbols = totalSymbols,
-                versionedSymbols = versionedSymbols,
-                unversionedSymbols = unversionedSymbols,
-                neededVersions = neededVersions.values.toList(),
-                providedVersions = providedVersions.values.toList(),
-                symbols = symbolResults,
-                errors = errors
+                file.name,
+                sectionsFound,
+                totalSymbols,
+                versionedSymbols,
+                unversionedSymbols,
+                neededVersions.values.toList(),
+                providedVersions.values.toList(),
+                symbolResults,
+                errors
             )
         }
     }
@@ -569,9 +513,7 @@ object ElfVersionAnalyzer {
                 try {
                     dependencyResults.add(analyzeFile(file))
                 } catch (e: Exception) {
-                    dependencyErrors.add(
-                        "${file.name}: ${e.message}"
-                    )
+                    dependencyErrors.add("${file.name}: ${e.message}")
                 }
             }
 
@@ -590,8 +532,7 @@ object ElfVersionAnalyzer {
             val matchRate = if (result.neededVersions.isEmpty()) {
                 0.0
             } else {
-                matched.size * 100.0 /
-                    result.neededVersions.size
+                matched.size * 100.0 / result.neededVersions.size
             }
 
             buildString {
@@ -599,36 +540,18 @@ object ElfVersionAnalyzer {
                 appendLine("ELF SYMBOL VERSION ANALYSIS")
                 appendLine()
                 appendLine("TARGET: ${result.fileName}")
-                appendLine(
-                    "DEPENDENCIES ANALYZED: ${dependencyResults.size}"
-                )
+                appendLine("DEPENDENCIES ANALYZED: ${dependencyResults.size}")
                 appendLine()
-
                 appendLine("==============================")
                 appendLine("VERSION ANALYSIS SUMMARY")
                 appendLine("==============================")
-
-                appendLine(
-                    "GNU version sections found: ${result.sectionsFound}"
-                )
-                appendLine(
-                    "Dynamic symbols with version entries: ${result.versionedSymbols}"
-                )
-                appendLine(
-                    "Dynamic symbols without version entries: ${result.unversionedSymbols}"
-                )
-                appendLine(
-                    "Required version definitions: ${result.neededVersions.size}"
-                )
-                appendLine(
-                    "Provided version definitions in target: ${result.providedVersions.size}"
-                )
-                appendLine(
-                    "Required versions matched by staging: ${matched.size}"
-                )
-                appendLine(
-                    "Required versions not found in staging: ${unmatched.size}"
-                )
+                appendLine("GNU version sections found: ${result.sectionsFound}")
+                appendLine("Dynamic symbols with version entries: ${result.versionedSymbols}")
+                appendLine("Dynamic symbols without version entries: ${result.unversionedSymbols}")
+                appendLine("Required version definitions: ${result.neededVersions.size}")
+                appendLine("Provided version definitions in target: ${result.providedVersions.size}")
+                appendLine("Required versions matched by staging: ${matched.size}")
+                appendLine("Required versions not found in staging: ${unmatched.size}")
                 appendLine(
                     "Staging version-name match rate: ${
                         String.format(Locale.US, "%.2f", matchRate)
@@ -640,10 +563,6 @@ object ElfVersionAnalyzer {
                 appendLine("REQUIRED GNU VERSIONS")
                 appendLine("==============================")
 
-                if (result.neededVersions.isEmpty()) {
-                    appendLine("No GNU version requirements found.")
-                }
-
                 result.neededVersions.forEach {
                     appendLine(
                         "[REQUIRED] ${it.name} | dependency=${it.source} | index=${it.index}"
@@ -651,15 +570,11 @@ object ElfVersionAnalyzer {
 
                     val providers = availableVersions[it.name]
                     if (!providers.isNullOrEmpty()) {
-                        providers.forEach { provider ->
-                            appendLine(
-                                "  [PROVIDER] ${provider.source}"
-                            )
+                        providers.forEach {
+                            appendLine("  [PROVIDER] ${it.source}")
                         }
                     } else {
-                        appendLine(
-                            "  [NOT FOUND IN STAGING]"
-                        )
+                        appendLine("  [NOT FOUND IN STAGING]")
                     }
                 }
 
@@ -673,19 +588,13 @@ object ElfVersionAnalyzer {
                 }
 
                 result.providedVersions.forEach {
-                    appendLine(
-                        "[DEFINED] ${it.name} | index=${it.index}"
-                    )
+                    appendLine("[DEFINED] ${it.name} | index=${it.index}")
                 }
 
                 appendLine()
                 appendLine("==============================")
                 appendLine("VERSIONED SYMBOL SAMPLES")
                 appendLine("==============================")
-
-                if (result.symbols.isEmpty()) {
-                    appendLine("No versioned symbol samples found.")
-                }
 
                 result.symbols.take(80).forEach {
                     val state = when {
@@ -706,34 +615,195 @@ object ElfVersionAnalyzer {
 
                 val allErrors = result.errors + dependencyErrors
 
-                if (allErrors.isEmpty()) {
-                    appendLine("None")
-                } else {
-                    allErrors.forEach {
-                        appendLine(it)
-                    }
-                }
+                if (allErrors.isEmpty()) appendLine("None")
+                else allErrors.forEach { appendLine(it) }
 
                 appendLine()
                 appendLine("STAGE 5G FINISHED")
                 appendLine()
-                appendLine(
-                    "Static GNU ELF version metadata analysis only."
-                )
-                appendLine(
-                    "Version-name matches do not prove ABI compatibility."
-                )
-                appendLine(
-                    "Android system libraries may not be present in staging."
-                )
-                appendLine(
-                    "No Minecraft library was loaded or modified."
-                )
+                appendLine("Static GNU ELF version metadata analysis only.")
+                appendLine("Version-name matches do not prove ABI compatibility.")
+                appendLine("Android system libraries may not be present in staging.")
+                appendLine("No Minecraft library was loaded or modified.")
+            }
+        } catch (e: Exception) {
+            "NEXORA STAGE 5G FAILED\n${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
+    // STAGE 5H
+    fun verifyProviders(directory: File): String {
+        return try {
+            val target = File(directory, "libminecraftpe.so")
+
+            require(target.isFile) {
+                "libminecraftpe.so tidak ditemukan. Jalankan Stage 3."
             }
 
+            val targetResult = analyzeFile(target)
+
+            val systemLibraries = setOf(
+                "libc.so",
+                "libm.so",
+                "libdl.so",
+                "liblog.so",
+                "libandroid.so",
+                "libEGL.so",
+                "libGLESv2.so",
+                "libz.so"
+            )
+
+            val providerCache = mutableMapOf<String, Result?>()
+            val providerErrors = mutableMapOf<String, String>()
+
+            fun getProvider(name: String): Result? {
+                if (providerCache.containsKey(name)) {
+                    return providerCache[name]
+                }
+
+                val file = File(directory, name)
+
+                if (!file.isFile || file.length() <= 0) {
+                    providerCache[name] = null
+                    return null
+                }
+
+                return try {
+                    val result = analyzeFile(file)
+                    providerCache[name] = result
+                    result
+                } catch (e: Exception) {
+                    providerErrors[name] =
+                        "${e.javaClass.simpleName}: ${e.message}"
+                    providerCache[name] = null
+                    null
+                }
+            }
+
+            data class Verification(
+                val requirement: VersionEntry,
+                val status: String,
+                val detail: String
+            )
+
+            val verifications = targetResult.neededVersions.map { required ->
+                val dependency = required.source
+                val providerFile = File(directory, dependency)
+
+                when {
+                    providerFile.isFile -> {
+                        val provider = getProvider(dependency)
+
+                        when {
+                            provider == null -> Verification(
+                                required,
+                                "PROVIDER ANALYSIS FAILED",
+                                providerErrors[dependency] ?: "Unknown error"
+                            )
+
+                            provider.fileName != dependency -> Verification(
+                                required,
+                                "PROVIDER MISMATCH",
+                                "Unexpected provider filename"
+                            )
+
+                            provider.providedVersions.any {
+                                it.name == required.name
+                            } -> Verification(
+                                required,
+                                "EXACT PROVIDER MATCH",
+                                dependency
+                            )
+
+                            else -> Verification(
+                                required,
+                                "VERSION NOT DEFINED",
+                                "$dependency does not define ${required.name}"
+                            )
+                        }
+                    }
+
+                    dependency in systemLibraries -> Verification(
+                        required,
+                        "ANDROID SYSTEM PROVIDER",
+                        "$dependency is external to staging; not statically verified"
+                    )
+
+                    else -> Verification(
+                        required,
+                        "DEPENDENCY NOT FOUND",
+                        dependency
+                    )
+                }
+            }
+
+            val exact = verifications.count {
+                it.status == "EXACT PROVIDER MATCH"
+            }
+
+            val system = verifications.count {
+                it.status == "ANDROID SYSTEM PROVIDER"
+            }
+
+            val failed = verifications.count {
+                it.status != "EXACT PROVIDER MATCH" &&
+                it.status != "ANDROID SYSTEM PROVIDER"
+            }
+
+            buildString {
+                appendLine("NEXORA STAGE 5H")
+                appendLine("EXACT DEPENDENCY VERSION PROVIDER VERIFICATION")
+                appendLine()
+                appendLine("TARGET: ${target.name}")
+                appendLine("REQUIREMENTS: ${verifications.size}")
+                appendLine()
+                appendLine("==============================")
+                appendLine("VERIFICATION SUMMARY")
+                appendLine("==============================")
+                appendLine("Exact provider matches: $exact")
+                appendLine("Android system providers: $system")
+                appendLine("Unverified / failed: $failed")
+                appendLine()
+                appendLine("==============================")
+                appendLine("DEPENDENCY VERIFICATION")
+                appendLine("==============================")
+
+                if (verifications.isEmpty()) {
+                    appendLine("No GNU version requirements found.")
+                }
+
+                verifications.forEach {
+                    appendLine()
+                    appendLine("[${it.status}]")
+                    appendLine("VERSION: ${it.requirement.name}")
+                    appendLine("REQUIRED BY: ${it.requirement.source}")
+                    appendLine("VERSION INDEX: ${it.requirement.index}")
+                    appendLine("DETAIL: ${it.detail}")
+                }
+
+                appendLine()
+                appendLine("==============================")
+                appendLine("PROVIDER ANALYSIS ERRORS")
+                appendLine("==============================")
+
+                if (providerErrors.isEmpty()) {
+                    appendLine("None")
+                } else {
+                    providerErrors.forEach { (name, error) ->
+                        appendLine("$name: $error")
+                    }
+                }
+
+                appendLine()
+                appendLine("STAGE 5H FINISHED")
+                appendLine()
+                appendLine("Exact dependency filename and version-name verification only.")
+                appendLine("Android system providers were not inspected.")
+                appendLine("This does not prove ABI or runtime linker compatibility.")
+                appendLine("No Minecraft library was loaded or modified.")
+            }
         } catch (e: Exception) {
-            "NEXORA STAGE 5G FAILED\n" +
-                "${e.javaClass.simpleName}: ${e.message}"
+            "NEXORA STAGE 5H FAILED\n${e.javaClass.simpleName}: ${e.message}"
         }
     }
 }
