@@ -48,6 +48,7 @@ class MainActivity : Activity() {
     private lateinit var runtimeButton: Button
     private lateinit var stage5bButton: Button
     private lateinit var stage5cButton: Button
+    private lateinit var stage5dButton: Button
 
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
@@ -69,7 +70,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 5C"
+            text = "BEDROCK HOST RUNTIME • STAGE 5D"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
@@ -117,6 +118,12 @@ class MainActivity : Activity() {
             setOnClickListener { startStage5C() }
         }
 
+        stage5dButton = Button(this).apply {
+            text = "STAGE 5D - SYMBOL COMPATIBILITY"
+            isAllCaps = false
+            setOnClickListener { startStage5D() }
+        }
+
         output = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.rgb(220, 225, 235))
@@ -133,6 +140,7 @@ class MainActivity : Activity() {
         root.addView(runtimeButton)
         root.addView(stage5bButton)
         root.addView(stage5cButton)
+        root.addView(stage5dButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -975,7 +983,6 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // STAGE 5C: ELF DYNAMIC SYMBOL ANALYSIS
     private fun startStage5C() {
         stage5cButton.isEnabled = false
         stage5cButton.text = "ANALYZING SYMBOLS..."
@@ -1026,6 +1033,33 @@ class MainActivity : Activity() {
                 output.text = result
                 stage5cButton.isEnabled = true
                 stage5cButton.text = "STAGE 5C - ELF SYMBOL ANALYSIS"
+            }
+        }.start()
+    }
+
+    // STAGE 5D: SYMBOL COMPATIBILITY ANALYSIS
+    private fun startStage5D() {
+        stage5dButton.isEnabled = false
+        stage5dButton.text = "CHECKING SYMBOLS..."
+
+        output.text =
+            "NEXORA STAGE 5D\n" +
+            "SYMBOL COMPATIBILITY ANALYSIS\n\n" +
+            "Memeriksa kompatibilitas..."
+
+        Thread {
+            val result = try {
+                SymbolCompatibilityAnalyzer.analyze(stagingDir)
+            } catch (e: Exception) {
+                "NEXORA STAGE 5D FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                stage5dButton.isEnabled = true
+                stage5dButton.text =
+                    "STAGE 5D - SYMBOL COMPATIBILITY"
             }
         }.start()
     }
