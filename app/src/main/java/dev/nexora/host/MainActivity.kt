@@ -169,9 +169,11 @@ class MainActivity : Activity() {
                 }
 
                 appendLine()
-                appendLine("libminecraftpe.so: " +
-                    if (sources.any { it.name == "libminecraftpe.so" })
-                        "DITEMUKAN" else "TIDAK DITEMUKAN")
+                appendLine(
+                    "libminecraftpe.so: " +
+                        if (sources.any { it.name == "libminecraftpe.so" })
+                            "DITEMUKAN" else "TIDAK DITEMUKAN"
+                )
 
                 appendLine()
                 appendLine("STAGING")
@@ -373,6 +375,7 @@ class MainActivity : Activity() {
                 raf.seek(offset)
                 val a = raf.read()
                 val b = raf.read()
+                if (a < 0 || b < 0) error("ELF truncated")
                 return (a or (b shl 8)).toLong()
             }
 
@@ -411,12 +414,16 @@ class MainActivity : Activity() {
                 return "INVALID ELF FILE"
             }
 
-            val elfClass = u16(4)
-            val encoding = u16(5)
+            raf.seek(4)
+            val elfClass = raf.read()
+            val encoding = raf.read()
             val machine = u16(18)
 
-            if (elfClass != 2L || encoding != 1L) {
-                return "UNSUPPORTED ELF FORMAT\nELF64 little-endian diperlukan."
+            if (elfClass != 2 || encoding != 1) {
+                return "UNSUPPORTED ELF FORMAT\n" +
+                    "ELF Class: $elfClass\n" +
+                    "ELF Encoding: $encoding\n" +
+                    "Expected: Class 2, Encoding 1"
             }
 
             val arch = when (machine) {
