@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <string>
 #include <sstream>
+#include <vector>
 #include <sys/stat.h>
 
 extern "C"
@@ -26,10 +27,6 @@ Java_dev_nexora_host_MainActivity_nativeCoreStatus(
 
     report << "NEXORA STAGE 5A\n";
     report << "ANDROID RUNTIME LINKER TEST\n\n";
-    report << "TARGET DEVICE: Android\n";
-    report << "ARCHITECTURE: ARM64\n";
-    report << "TEST MODE: RTLD_NOW | RTLD_LOCAL\n\n";
-    report << "SYSTEM LIBRARY TEST\n";
 
     int success = 0;
     int failed = 0;
@@ -74,7 +71,6 @@ Java_dev_nexora_host_MainActivity_nativeCoreStatus(
     report << "\nIMPORTANT:\n";
     report << "System libraries were opened and closed.\n";
     report << "No Minecraft library was loaded.\n";
-    report << "Minecraft has not been launched.\n";
 
     return env->NewStringUTF(report.str().c_str());
 }
@@ -149,7 +145,6 @@ Java_dev_nexora_host_MainActivity_nativeStage5B(
         const char* errorMessage = dlerror();
 
         report << "[LOAD FAILED]\n";
-
         report << (
             errorMessage != nullptr
             ? errorMessage
@@ -173,6 +168,235 @@ Java_dev_nexora_host_MainActivity_nativeStage5B(
     report << "\nNOTE:\n";
     report << "dlclose does not guarantee full unloading.\n";
     report << "Library constructors may have executed.\n";
+
+    return env->NewStringUTF(report.str().c_str());
+}
+
+
+// =====================================================
+// NEXORA STAGE 5E
+// ANDROID SYSTEM SYMBOL VERIFICATION
+// =====================================================
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_dev_nexora_host_MainActivity_nativeSystemSymbolCheck(
+        JNIEnv* env,
+        jobject,
+        jobjectArray symbolArray) {
+
+    if (symbolArray == nullptr) {
+        return env->NewStringUTF(
+            "STAGE 5E FAILED\nSymbol list is null."
+        );
+    }
+
+    jsize symbolCount = env->GetArrayLength(symbolArray);
+
+    if (symbolCount > 100000) {
+        return env->NewStringUTF(
+            "STAGE 5E BLOCKED\nSymbol count exceeds limit."
+        );
+    }
+
+    const char* libraries[] = {
+        "libc.so",
+        "libm.so",
+        "libdl.so",
+        "liblog.so",
+        "libandroid.so",
+        "libEGL.so",
+        "libGLESv2.so",
+        "libz.so"
+    };
+
+    const int libraryCount = 8;
+
+    void* handles[libraryCount] = {};
+    int loadedLibraries = 0;
+
+    std::ostringstream report;
+
+    report << "NEXORA STAGE 5E\n";
+    report << "ANDROID SYSTEM SYMBOL VERIFICATION\n\n";
+    report << "TARGET: libminecraftpe.so\n";
+    report << "MODE: dlsym lookup only\n";
+    report << "SYMBOLS RECEIVED: " << symbolCount << "\n\n";
+
+    report << "OPENING SYSTEM LIBRARIES\n";
+
+    for (int i = 0; i < libraryCount; i++) {
+        dlerror();
+
+        handles[i] = dlopen(
+            libraries[i],
+            RTLD_NOW | RTLD_LOCAL
+        );
+
+        if (handles[i] != nullptr) {
+            report << "[OPENED] " << libraries[i] << "\n";
+            loadedLibraries++;
+        } else {
+            const char* errorMessage = dlerror();
+
+            report << "[OPEN FAILED] " << libraries[i];
+
+            if (errorMessage != nullptr) {
+                report << " : " << errorMessage;
+            }
+
+            report << "\n";
+        }
+    }
+
+    int available = 0;
+    int unavailable = 0;
+    int invalid = 0;
+
+    std::vector<std::string> availableExamples;
+    std::vector<std::string> unavailableExamples;
+
+    report << "\nCHECKING SYMBOLS\n";
+
+    for (jsize i = 0; i < symbolCount; i++) {
+        jstring item = (jstring) env->GetObjectArrayElement(
+            symbolArray,
+            i
+        );
+
+        if (item == nullptr) {
+            invalid++;
+            continue;
+        }
+
+        const char* chars = env->GetStringUTFChars(
+            item,
+            nullptr
+        );
+
+        if (chars == nullptr) {
+            env->DeleteLocalRef(item);
+            invalid++;
+            continue;
+        }
+
+        std::string symbol(chars);
+
+        env->ReleaseStringUTFChars(item, chars);
+        env->DeleteLocalRef(item);
+
+        if (symbol.empty()) {
+            invalid++;
+            continue;
+        }
+
+        bool found = false;
+        std::string provider;
+
+        for (int j = 0; j < libraryCount; j++) {
+            if (handles[j] == nullptr) {
+                continue;
+            }
+
+            dlerror();
+
+            void* address = dlsym(
+                handles[j],
+                symbol.c_str()
+            );
+
+            const char* errorMessage = dlerror();
+
+            if (errorMessage == nullptr && address != nullptr) {
+                found = true;
+                provider = libraries[j];
+                break;
+            }
+        }
+
+        if (!found) {
+            dlerror();
+
+            void* address = dlsym(
+                RTLD_DEFAULT,
+                symbol.c_str()
+            );
+
+            const char* errorMessage = dlerror();
+
+            if (errorMessage == nullptr && address != nullptr) {
+                found = true;
+                provider = "RTLD_DEFAULT";
+            }
+        }
+
+        if (found) {
+            available++;
+
+            if (availableExamples.size() < 80) {
+                availableExamples.push_back(
+                    symbol + " -> " + provider
+                );
+            }
+        } else {
+            unavailable++;
+
+            if (unavailableExamples.size() < 80) {
+                unavailableExamples.push_back(symbol);
+            }
+        }
+    }
+
+    for (int i = 0; i < libraryCount; i++) {
+        if (handles[i] != nullptr) {
+            dlclose(handles[i]);
+        }
+    }
+
+    report << "\n==============================\n";
+    report << "VERIFICATION SUMMARY\n";
+    report << "==============================\n";
+
+    report << "System libraries opened: "
+           << loadedLibraries << "/8\n";
+
+    report << "Total symbols checked: "
+           << symbolCount << "\n";
+
+    report << "Available: "
+           << available << "\n";
+
+    report << "Not verified: "
+           << unavailable << "\n";
+
+    report << "Invalid entries: "
+           << invalid << "\n";
+
+    report << "\n==============================\n";
+    report << "AVAILABLE EXAMPLES\n";
+    report << "==============================\n";
+
+    for (const auto& item : availableExamples) {
+        report << "[AVAILABLE] " << item << "\n";
+    }
+
+    report << "\n==============================\n";
+    report << "NOT VERIFIED EXAMPLES\n";
+    report << "==============================\n";
+
+    for (const auto& item : unavailableExamples) {
+        report << "[NOT VERIFIED] " << item << "\n";
+    }
+
+    report << "\nSTAGE 5E FINISHED\n";
+
+    report << "\nIMPORTANT NOTES:\n";
+    report << "Only symbol lookup was performed.\n";
+    report << "No Minecraft library was loaded.\n";
+    report << "No Minecraft symbols were modified.\n";
+    report << "RTLD_DEFAULT lookup is limited to the current process scope.\n";
+    report << "Not verified does not prove a symbol is absent from Android.\n";
+    report << "Runtime relocation compatibility is not yet proven.\n";
 
     return env->NewStringUTF(report.str().c_str());
 }
