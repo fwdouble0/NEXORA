@@ -23,6 +23,16 @@ class MainActivity : Activity() {
         private const val MC_PACKAGE = "com.mojang.minecraftpe"
         private const val ARM64_PATH = "lib/arm64-v8a/"
 
+        private val ANDROID_SYSTEM_LIBS = setOf(
+            "libGLESv2.so",
+            "libEGL.so",
+            "liblog.so",
+            "libdl.so",
+            "libandroid.so",
+            "libm.so",
+            "libc.so"
+        )
+
         init {
             System.loadLibrary("nexora_core")
         }
@@ -31,6 +41,10 @@ class MainActivity : Activity() {
     private lateinit var output: TextView
     private lateinit var stageButton: Button
     private lateinit var elfButton: Button
+    private lateinit var resolverButton: Button
+
+    private val stagingDir: File
+        get() = File(filesDir, "nexora/staging/arm64-v8a")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,7 +63,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 4A"
+            text = "BEDROCK HOST RUNTIME • STAGE 4B"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
@@ -67,6 +81,12 @@ class MainActivity : Activity() {
             setOnClickListener { startElfAnalysis() }
         }
 
+        resolverButton = Button(this).apply {
+            text = "RESOLVE DEPENDENCIES"
+            isAllCaps = false
+            setOnClickListener { startDependencyResolver() }
+        }
+
         output = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.rgb(220, 225, 235))
@@ -78,6 +98,7 @@ class MainActivity : Activity() {
         root.addView(subtitle)
         root.addView(stageButton)
         root.addView(elfButton)
+        root.addView(resolverButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -176,15 +197,8 @@ class MainActivity : Activity() {
                 )
 
                 appendLine()
-                appendLine("STAGING")
-                appendLine("Belum dilakukan.")
-                appendLine()
-                appendLine("Tujuan:")
-                appendLine(
-                    File(filesDir, "nexora/staging/arm64-v8a").absolutePath
-                )
-                appendLine()
-                appendLine("Tekan tombol STAGE ARM64 LIBRARIES untuk memulai.")
+                appendLine("Staging folder:")
+                appendLine(stagingDir.absolutePath)
             }
         } catch (e: Exception) {
             "Gagal memeriksa APK:\n${e.javaClass.simpleName}: ${e.message}"
@@ -231,11 +245,6 @@ class MainActivity : Activity() {
             if (it.size > 0) it.size else 0L
         }
 
-        val destination = File(
-            filesDir,
-            "nexora/staging/arm64-v8a"
-        )
-
         val available = filesDir.usableSpace
 
         if (available < required + 20L * 1024L * 1024L) {
@@ -244,7 +253,7 @@ class MainActivity : Activity() {
                 "Tersedia: ${formatBytes(available)}"
         }
 
-        if (!destination.exists() && !destination.mkdirs()) {
+        if (!stagingDir.exists() && !stagingDir.mkdirs()) {
             error("Gagal membuat folder staging.")
         }
 
@@ -257,8 +266,8 @@ class MainActivity : Activity() {
         var totalBytes = 0L
 
         for (source in sources) {
-            val target = File(destination, source.name)
-            val temporary = File(destination, "${source.name}.partial")
+            val target = File(stagingDir, source.name)
+            val temporary = File(stagingDir, "${source.name}.partial")
 
             try {
                 ZipFile(source.apk).use { zip ->
@@ -302,62 +311,35 @@ class MainActivity : Activity() {
                 report.appendLine()
                 report.appendLine("GAGAL: ${source.name}")
                 report.appendLine(e.message ?: "Unknown error")
-                report.appendLine()
                 report.appendLine("Staging dihentikan.")
                 return report.toString()
             }
         }
 
-        val minecraftLib = File(destination, "libminecraftpe.so")
-
         report.appendLine()
         report.appendLine("STAGING SELESAI")
         report.appendLine("Berhasil: $copied/${sources.size}")
         report.appendLine("Total: ${formatBytes(totalBytes)}")
-        report.appendLine(
-            "libminecraftpe.so: " +
-                if (minecraftLib.isFile && minecraftLib.length() > 0)
-                    "TERSIMPAN" else "TIDAK ADA"
-        )
         report.appendLine()
         report.appendLine("Lokasi:")
-        report.appendLine(destination.absolutePath)
+        report.appendLine(stagingDir.absolutePath)
         report.appendLine()
-        report.appendLine("Library hanya disalin dan diverifikasi.")
+        report.appendLine("Library disalin dan diverifikasi.")
         report.appendLine("Belum dimuat atau dijalankan.")
 
         return report.toString()
     }
 
-    private fun startElfAnalysis() {
-        elfButton.isEnabled = false
-        elfButton.text = "ANALYZING..."
-        output.text = "NEXORA ELF ANALYZER\nMemeriksa library..."
+    private data class ElfReport(
+        val architecture: String,
+        val machine: Long,
+        val soname: String?,
+        val dependencies: List<String>
+    )
 
-        Thread {
-            val result = try {
-                analyzeMinecraftElf()
-            } catch (e: Exception) {
-                "ELF ANALYSIS FAILED\n" +
-                    "${e.javaClass.simpleName}: ${e.message}"
-            }
-
-            runOnUiThread {
-                output.text = result
-                elfButton.isEnabled = true
-                elfButton.text = "ANALYZE ELF LIBRARIES"
-            }
-        }.start()
-    }
-
-    private fun analyzeMinecraftElf(): String {
-        val file = File(
-            filesDir,
-            "nexora/staging/arm64-v8a/libminecraftpe.so"
-        )
-
+    private fun readElf(file: File): ElfReport {
         if (!file.isFile || file.length() < 64) {
-            return "LIBRARY NOT FOUND\nJalankan Stage 3 terlebih dahulu."
+            error("Library tidak ditemukan atau terlalu kecil.")
         }
 
         RandomAccessFile(file, "r").use { raf ->
@@ -411,7 +393,7 @@ class MainActivity : Activity() {
                     byteArrayOf(0x7F, 0x45, 0x4C, 0x46)
                 )
             ) {
-                return "INVALID ELF FILE"
+                error("Invalid ELF file")
             }
 
             raf.seek(4)
@@ -420,10 +402,7 @@ class MainActivity : Activity() {
             val machine = u16(18)
 
             if (elfClass != 2 || encoding != 1) {
-                return "UNSUPPORTED ELF FORMAT\n" +
-                    "ELF Class: $elfClass\n" +
-                    "ELF Encoding: $encoding\n" +
-                    "Expected: Class 2, Encoding 1"
+                error("Unsupported ELF format")
             }
 
             val arch = when (machine) {
@@ -457,6 +436,7 @@ class MainActivity : Activity() {
 
             repeat(phnum.toInt()) { i ->
                 val base = phoff + i.toLong() * phentsize
+
                 val type = u32(base)
                 val offset = u64(base + 8)
                 val vaddr = u64(base + 16)
@@ -466,13 +446,14 @@ class MainActivity : Activity() {
                     error("Invalid ELF segment")
                 }
 
-                segments.add(Segment(type, offset, vaddr, filesz))
+                segments.add(
+                    Segment(type, offset, vaddr, filesz)
+                )
             }
 
             val dynamic = segments.firstOrNull {
                 it.type == 2L
-            } ?: return "ELF VALID\nArchitecture: $arch\n" +
-                "Dynamic section not found."
+            } ?: error("Dynamic section not found")
 
             var strtab = -1L
             var strsz = 0L
@@ -498,20 +479,20 @@ class MainActivity : Activity() {
             }
 
             if (strtab < 0 || strsz <= 0 || strsz > fileSize) {
-                return "ELF VALID\nArchitecture: $arch\n" +
-                    "String table not found."
+                error("ELF string table not found")
             }
 
-            val stringFileOffset = segments.firstNotNullOfOrNull { segment ->
-                if (segment.type == 1L &&
-                    strtab >= segment.vaddr &&
-                    strtab - segment.vaddr < segment.filesz
-                ) {
-                    segment.offset + (strtab - segment.vaddr)
-                } else {
-                    null
-                }
-            } ?: error("Cannot map ELF string table")
+            val stringFileOffset =
+                segments.firstNotNullOfOrNull { segment ->
+                    if (segment.type == 1L &&
+                        strtab >= segment.vaddr &&
+                        strtab - segment.vaddr < segment.filesz
+                    ) {
+                        segment.offset + (strtab - segment.vaddr)
+                    } else {
+                        null
+                    }
+                } ?: error("Cannot map ELF string table")
 
             if (!validRange(stringFileOffset, strsz)) {
                 error("Invalid string table range")
@@ -537,38 +518,208 @@ class MainActivity : Activity() {
                 return bytes.toByteArray().toString(Charsets.UTF_8)
             }
 
-            val dependencies = neededOffsets.map { readString(it) }
-            val soname = sonameOffset?.let { readString(it) }
+            val dependencies = neededOffsets.map {
+                readString(it)
+            }
 
-            return buildString {
-                appendLine("NEXORA STAGE 4A")
-                appendLine("ELF ANALYSIS COMPLETE")
-                appendLine()
-                appendLine("FILE: ${file.name}")
-                appendLine("SIZE: ${formatBytes(file.length())}")
-                appendLine("ELF CLASS: ELF64")
-                appendLine("ENDIAN: Little-endian")
-                appendLine("ARCHITECTURE: $arch")
-                appendLine("MACHINE ID: $machine")
-                appendLine()
-                appendLine("SONAME: ${soname ?: "Not specified"}")
-                appendLine()
-                appendLine("DT_NEEDED DEPENDENCIES")
-                appendLine("Total: ${dependencies.size}")
-                appendLine()
+            val soname = sonameOffset?.let {
+                readString(it)
+            }
 
-                if (dependencies.isEmpty()) {
-                    appendLine("No dependencies listed.")
-                } else {
-                    dependencies.forEach {
+            return ElfReport(
+                architecture = arch,
+                machine = machine,
+                soname = soname,
+                dependencies = dependencies
+            )
+        }
+    }
+
+    private fun startElfAnalysis() {
+        elfButton.isEnabled = false
+        elfButton.text = "ANALYZING..."
+        output.text = "NEXORA ELF ANALYZER\nMemeriksa library..."
+
+        Thread {
+            val result = try {
+                val file = File(stagingDir, "libminecraftpe.so")
+                val elf = readElf(file)
+
+                buildString {
+                    appendLine("NEXORA STAGE 4A")
+                    appendLine("ELF ANALYSIS COMPLETE")
+                    appendLine()
+                    appendLine("FILE: ${file.name}")
+                    appendLine("SIZE: ${formatBytes(file.length())}")
+                    appendLine("ARCHITECTURE: ${elf.architecture}")
+                    appendLine("MACHINE ID: ${elf.machine}")
+                    appendLine("SONAME: ${elf.soname ?: "Not specified"}")
+                    appendLine()
+                    appendLine("DT_NEEDED DEPENDENCIES")
+                    appendLine("Total: ${elf.dependencies.size}")
+                    appendLine()
+
+                    elf.dependencies.forEach {
                         appendLine("• $it")
                     }
+
+                    appendLine()
+                    appendLine("Library analyzed only.")
+                    appendLine("No native library was loaded.")
+                }
+            } catch (e: Exception) {
+                "ELF ANALYSIS FAILED\n${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                elfButton.isEnabled = true
+                elfButton.text = "ANALYZE ELF LIBRARIES"
+            }
+        }.start()
+    }
+
+    private fun startDependencyResolver() {
+        resolverButton.isEnabled = false
+        resolverButton.text = "RESOLVING..."
+        output.text = "NEXORA STAGE 4B\nMemetakan dependency..."
+
+        Thread {
+            val result = try {
+                resolveDependencies()
+            } catch (e: Exception) {
+                "DEPENDENCY RESOLVER FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                resolverButton.isEnabled = true
+                resolverButton.text = "RESOLVE DEPENDENCIES"
+            }
+        }.start()
+    }
+
+    private fun resolveDependencies(): String {
+        val minecraftLib = File(stagingDir, "libminecraftpe.so")
+
+        if (!minecraftLib.isFile) {
+            return "LIBRARY NOT FOUND\nJalankan Stage 3 terlebih dahulu."
+        }
+
+        val elf = readElf(minecraftLib)
+
+        if (elf.machine != 183L) {
+            return "ARCHITECTURE MISMATCH\n" +
+                "Expected: AArch64 (ARM64)\n" +
+                "Detected: ${elf.architecture}"
+        }
+
+        val stagedLibraries = stagingDir.listFiles()
+            ?.filter {
+                it.isFile &&
+                    it.extension == "so" &&
+                    it.length() > 0
+            }
+            ?.map { it.name }
+            ?.toSet()
+            ?: emptySet()
+
+        val found = mutableListOf<String>()
+        val system = mutableListOf<String>()
+        val missing = mutableListOf<String>()
+
+        for (dependency in elf.dependencies.distinct()) {
+            when {
+                dependency in stagedLibraries -> {
+                    found.add(dependency)
                 }
 
-                appendLine()
-                appendLine("Library analyzed only.")
-                appendLine("No native library was loaded.")
+                dependency in ANDROID_SYSTEM_LIBS -> {
+                    system.add(dependency)
+                }
+
+                else -> {
+                    missing.add(dependency)
+                }
             }
+        }
+
+        val total = elf.dependencies.distinct().size
+        val resolved = found.size + system.size
+
+        return buildString {
+            appendLine("NEXORA STAGE 4B")
+            appendLine("DEPENDENCY RESOLUTION COMPLETE")
+            appendLine()
+            appendLine("TARGET: libminecraftpe.so")
+            appendLine("ARCHITECTURE: ${elf.architecture}")
+            appendLine("TOTAL DEPENDENCIES: $total")
+            appendLine()
+
+            appendLine("================================")
+            appendLine("STAGED LIBRARIES")
+            appendLine("FOUND: ${found.size}")
+            appendLine("================================")
+
+            if (found.isEmpty()) {
+                appendLine("None")
+            } else {
+                found.forEach {
+                    appendLine("[FOUND] $it")
+                }
+            }
+
+            appendLine()
+            appendLine("================================")
+            appendLine("ANDROID SYSTEM LIBRARIES")
+            appendLine("CLASSIFIED: ${system.size}")
+            appendLine("================================")
+
+            if (system.isEmpty()) {
+                appendLine("None")
+            } else {
+                system.forEach {
+                    appendLine("[ANDROID SYSTEM] $it")
+                }
+            }
+
+            appendLine()
+            appendLine("================================")
+            appendLine("MISSING LIBRARIES")
+            appendLine("MISSING: ${missing.size}")
+            appendLine("================================")
+
+            if (missing.isEmpty()) {
+                appendLine("None")
+            } else {
+                missing.forEach {
+                    appendLine("[MISSING] $it")
+                }
+            }
+
+            appendLine()
+            appendLine("================================")
+            appendLine("SUMMARY")
+            appendLine("================================")
+            appendLine("Resolved: $resolved/$total")
+            appendLine("Staged: ${found.size}")
+            appendLine("System: ${system.size}")
+            appendLine("Missing: ${missing.size}")
+            appendLine()
+
+            if (missing.isEmpty()) {
+                appendLine("STATIC DEPENDENCY CHECK: COMPLETE")
+            } else {
+                appendLine("STATIC DEPENDENCY CHECK: INCOMPLETE")
+            }
+
+            appendLine()
+            appendLine("IMPORTANT:")
+            appendLine("This is a static dependency check.")
+            appendLine("It does not verify Android linker access.")
+            appendLine("No native library was loaded.")
+            appendLine("Minecraft has not been launched.")
         }
     }
 
