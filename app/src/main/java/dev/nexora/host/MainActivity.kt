@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private lateinit var elfButton: Button
     private lateinit var resolverButton: Button
     private lateinit var recursiveButton: Button
+    private lateinit var runtimeButton: Button
 
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
@@ -66,7 +67,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 4C"
+            text = "BEDROCK HOST RUNTIME • STAGE 5A"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
@@ -96,6 +97,12 @@ class MainActivity : Activity() {
             setOnClickListener { startRecursiveResolver() }
         }
 
+        runtimeButton = Button(this).apply {
+            text = "STAGE 5A - RUNTIME LINKER TEST"
+            isAllCaps = false
+            setOnClickListener { startRuntimeLinkerTest() }
+        }
+
         output = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.rgb(220, 225, 235))
@@ -109,6 +116,7 @@ class MainActivity : Activity() {
         root.addView(elfButton)
         root.addView(resolverButton)
         root.addView(recursiveButton)
+        root.addView(runtimeButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -942,6 +950,37 @@ class MainActivity : Activity() {
             appendLine("No native library was loaded.")
             appendLine("Minecraft has not been launched.")
         }
+    }
+
+    private fun startRuntimeLinkerTest() {
+        runtimeButton.isEnabled = false
+        runtimeButton.text = "TESTING LINKER..."
+
+        output.text =
+            "NEXORA STAGE 5A\n" +
+            "ANDROID RUNTIME LINKER TEST\n\n" +
+            "Memeriksa akses Android Linker..."
+
+        Thread {
+            val result = try {
+                nativeCoreStatus()
+            } catch (e: UnsatisfiedLinkError) {
+                "NEXORA STAGE 5A\n\n" +
+                    "NATIVE LINKER TEST FAILED\n\n" +
+                    "JNI ERROR:\n${e.message}\n\n" +
+                    "Pastikan native-lib.cpp sudah diperbarui."
+            } catch (e: Exception) {
+                "NEXORA STAGE 5A\n\n" +
+                    "TEST FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                runtimeButton.isEnabled = true
+                runtimeButton.text = "STAGE 5A - RUNTIME LINKER TEST"
+            }
+        }.start()
     }
 
     private fun formatBytes(bytes: Long): String {
