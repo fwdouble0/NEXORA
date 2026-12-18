@@ -48,6 +48,7 @@ class MainActivity : Activity() {
     private lateinit var stage5fButton: Button
     private lateinit var stage5gButton: Button
     private lateinit var stage5hButton: Button
+    private lateinit var stage5iButton: Button
 
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
@@ -69,7 +70,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 5H"
+            text = "BEDROCK HOST RUNTIME • STAGE 5I"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
@@ -123,6 +124,10 @@ class MainActivity : Activity() {
             startStage5H()
         }
 
+        stage5iButton = makeButton("STAGE 5I - ARM64 RELOCATION ANALYSIS") {
+            startStage5I()
+        }
+
         output = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.rgb(220, 225, 235))
@@ -144,6 +149,7 @@ class MainActivity : Activity() {
         root.addView(stage5fButton)
         root.addView(stage5gButton)
         root.addView(stage5hButton)
+        root.addView(stage5iButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -609,7 +615,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 "ELF ANALYSIS FAILED\n${e.javaClass.simpleName}: ${e.message}"
             }
-            
+
             runOnUiThread {
                 output.text = result
                 elfButton.isEnabled = true
@@ -1062,7 +1068,6 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // STAGE 5H
     private fun startStage5H() {
         stage5hButton.isEnabled = false
         stage5hButton.text = "VERIFYING PROVIDERS..."
@@ -1081,6 +1086,32 @@ class MainActivity : Activity() {
                 stage5hButton.isEnabled = true
                 stage5hButton.text =
                     "STAGE 5H - EXACT PROVIDER VERIFICATION"
+            }
+        }.start()
+    }
+
+    // STAGE 5I - ARM64 RELOCATION ANALYSIS
+    private fun startStage5I() {
+        stage5iButton.isEnabled = false
+        stage5iButton.text = "ANALYZING RELOCATIONS..."
+        output.text =
+            "NEXORA STAGE 5I\n" +
+            "ARM64 relocation analysis running...\n" +
+            "Large libraries may take some time."
+
+        Thread {
+            val result = try {
+                ElfSymbolAnalyzer.analyzeRelocations(stagingDir)
+            } catch (e: Exception) {
+                "NEXORA STAGE 5I FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                stage5iButton.isEnabled = true
+                stage5iButton.text =
+                    "STAGE 5I - ARM64 RELOCATION ANALYSIS"
             }
         }.start()
     }
