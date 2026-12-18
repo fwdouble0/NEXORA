@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     private lateinit var stage5eButton: Button
     private lateinit var stage5fButton: Button
     private lateinit var stage5gButton: Button
+    private lateinit var stage5hButton: Button
 
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
@@ -68,7 +69,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 5G"
+            text = "BEDROCK HOST RUNTIME • STAGE 5H"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
@@ -118,6 +119,10 @@ class MainActivity : Activity() {
             startStage5G()
         }
 
+        stage5hButton = makeButton("STAGE 5H - EXACT PROVIDER VERIFICATION") {
+            startStage5H()
+        }
+
         output = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.rgb(220, 225, 235))
@@ -138,6 +143,7 @@ class MainActivity : Activity() {
         root.addView(stage5eButton)
         root.addView(stage5fButton)
         root.addView(stage5gButton)
+        root.addView(stage5hButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -603,7 +609,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 "ELF ANALYSIS FAILED\n${e.javaClass.simpleName}: ${e.message}"
             }
-
+            
             runOnUiThread {
                 output.text = result
                 elfButton.isEnabled = true
@@ -1035,7 +1041,6 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // STAGE 5G
     private fun startStage5G() {
         stage5gButton.isEnabled = false
         stage5gButton.text = "ANALYZING VERSIONS..."
@@ -1053,6 +1058,29 @@ class MainActivity : Activity() {
                 output.text = result
                 stage5gButton.isEnabled = true
                 stage5gButton.text = "STAGE 5G - ELF VERSION ANALYSIS"
+            }
+        }.start()
+    }
+
+    // STAGE 5H
+    private fun startStage5H() {
+        stage5hButton.isEnabled = false
+        stage5hButton.text = "VERIFYING PROVIDERS..."
+        output.text = "NEXORA STAGE 5H\nChecking exact dependency providers..."
+
+        Thread {
+            val result = try {
+                ElfVersionAnalyzer.verifyProviders(stagingDir)
+            } catch (e: Exception) {
+                "NEXORA STAGE 5H FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                stage5hButton.isEnabled = true
+                stage5hButton.text =
+                    "STAGE 5H - EXACT PROVIDER VERIFICATION"
             }
         }.start()
     }
