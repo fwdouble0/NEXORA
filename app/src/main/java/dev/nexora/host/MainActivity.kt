@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private lateinit var stage5dButton: Button
     private lateinit var stage5eButton: Button
     private lateinit var stage5fButton: Button
+    private lateinit var stage5gButton: Button
 
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
@@ -67,7 +68,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "BEDROCK HOST RUNTIME • STAGE 5F"
+            text = "BEDROCK HOST RUNTIME • STAGE 5G"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             setPadding(0, 4, 0, 18)
@@ -113,6 +114,10 @@ class MainActivity : Activity() {
             startStage5F()
         }
 
+        stage5gButton = makeButton("STAGE 5G - ELF VERSION ANALYSIS") {
+            startStage5G()
+        }
+
         output = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.rgb(220, 225, 235))
@@ -132,6 +137,7 @@ class MainActivity : Activity() {
         root.addView(stage5dButton)
         root.addView(stage5eButton)
         root.addView(stage5fButton)
+        root.addView(stage5gButton)
         root.addView(output)
 
         val scroll = ScrollView(this).apply {
@@ -1008,7 +1014,6 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // STAGE 5F: TLS SYMBOL INVESTIGATION
     private fun startStage5F() {
         stage5fButton.isEnabled = false
         stage5fButton.text = "INVESTIGATING TLS..."
@@ -1026,6 +1031,28 @@ class MainActivity : Activity() {
                 output.text = result
                 stage5fButton.isEnabled = true
                 stage5fButton.text = "STAGE 5F - TLS SYMBOL INVESTIGATION"
+            }
+        }.start()
+    }
+
+    // STAGE 5G
+    private fun startStage5G() {
+        stage5gButton.isEnabled = false
+        stage5gButton.text = "ANALYZING VERSIONS..."
+        output.text = "NEXORA STAGE 5G\nAnalyzing GNU ELF version metadata..."
+
+        Thread {
+            val result = try {
+                ElfVersionAnalyzer.analyze(stagingDir)
+            } catch (e: Exception) {
+                "NEXORA STAGE 5G FAILED\n" +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            runOnUiThread {
+                output.text = result
+                stage5gButton.isEnabled = true
+                stage5gButton.text = "STAGE 5G - ELF VERSION ANALYSIS"
             }
         }.start()
     }
