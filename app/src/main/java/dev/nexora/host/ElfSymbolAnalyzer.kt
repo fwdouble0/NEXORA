@@ -6,623 +6,541 @@ import java.io.RandomAccessFile
 
 object ElfSymbolAnalyzer {
 
+    private const val SHT_SYMTAB = 2L
+    private const val SHT_RELA = 4L
+    private const val SHT_REL = 9L
+    private const val SHT_DYNSYM = 11L
+    private const val ELF64_SYM_SIZE = 24L
+
     private data class Section(
+        val index: Int,
         val type: Long,
         val offset: Long,
         val size: Long,
-        val link: Long,
-        val info: Long,
-        val entsize: Long
+        val link: Int,
+        val entrySize: Long
     )
 
-    private data class ElfData(
-        val raf: RandomAccessFile,
-        val length: Long,
-        val sections: List<Section>
+    private data class SymbolTable(
+        val section: Section,
+        val strings: Section,
+        val count: Long
     )
 
-    private data class RelocationResult(
-        val fileName: String,
-        val totalRelocations: Long,
-        val relaCount: Long,
-        val relCount: Long,
-        val symbolRelocations: Long,
-        val noSymbolRelocations: Long,
-        val importedReferences: Long,
-        val uniqueImports: List<String>,
-        val relocationTypes: Map<Long, Long>,
-        val errors: List<String>
+    private data class RelocationStats(
+        val name: String,
+        var rela: Long = 0,
+        var rel: Long = 0,
+        var total: Long = 0,
+        var symbolReferences: Long = 0,
+        var noSymbolReferences: Long = 0,
+        var importedReferences: Long = 0,
+        val imports: MutableSet<String> = linkedSetOf(),
+        val types: MutableMap<Long, Long> = linkedMapOf(),
+        val errors: MutableList<String> = mutableListOf()
     )
 
-    private fun u16(data: ByteArray, p: Int): Long =
-        (data[p].toInt() and 255).toLong() or
-            ((data[p + 1].toInt() and 255).toLong() shl 8)
+    private fun u16(raf: RandomAccessFile): Int {
+        val a = raf.read()
+        val b = raf.read()
+        if (a < 0 || b < 0) error("Unexpected end of ELF")
+        return a or (b shl 8)
+    }
 
-    private fun u32(data: ByteArray, p: Int): Long {
+    private fun u32(raf: RandomAccessFile): Long {
         var value = 0L
-        repeat(4) {
-            value = value or
-                ((data[p + it].toInt() and 255).toLong() shl (it * 8))
+        repeat(4) { i ->
+            val b = raf.read()
+            if (b < 0) error("Unexpected end of ELF")
+            value = value or (b.toLong() shl (i * 8))
         }
         return value
     }
 
-    private fun u64(data: ByteArray, p: Int): Long {
+    private fun u64(raf: RandomAccessFile): Long {
         var value = 0L
-        repeat(8) {
-            value = value or
-                ((data[p + it].toInt() and 255L) shl (it * 8))
+        repeat(8) { i ->
+            val b = raf.read()
+            if (b < 0) error("Unexpected end of ELF")
+            value = value or (b.toLong() shl (i * 8))
         }
         return value
     }
 
-    private fun checkBounds(
-        length: Long,
+    private fun validRange(
+        raf: RandomAccessFile,
         offset: Long,
         size: Long
-    ) {
-        require(
-            offset >= 0 &&
+    ): Boolean {
+        return offset >= 0 &&
             size >= 0 &&
-            offset <= length &&
-            size <= length - offset
-        ) {
-            "ELF data berada di luar batas file"
-        }
+            offset <= raf.length() &&
+            size <= raf.length() - offset
     }
 
-    private fun readAt(
-        raf: RandomAccessFile,
-        length: Long,
-        offset: Long,
-        size: Int
-    ): ByteArray {
-        checkBounds(length, offset, size.toLong())
-        val data = ByteArray(size)
-        raf.seek(offset)
-        raf.readFully(data)
-        return data
+    private fun validateElf(raf: RandomAccessFile): Boolean {
+        if (raf.length() < 64) return false
+
+        raf.seek(0)
+
+        if (raf.read() != 0x7F) return false
+        if (raf.read() != 0x45) return false
+        if (raf.read() != 0x4C) return false
+        if (raf.read() != 0x46) return false
+
+        val elfClass = raf.read()
+        val encoding = raf.read()
+
+        if (elfClass != 2 || encoding != 1) return false
+
+        raf.seek(18)
+        return u16(raf) == 183
     }
 
-    private fun openElf(file: File): ElfData {
-        require(file.isFile && file.length() >= 64) {
-            "File ELF tidak ditemukan atau terlalu kecil: ${file.name}"
+    private fun readSections(
+        raf: RandomAccessFile
+    ): List<Section> {
+        raf.seek(40)
+        val sectionOffset = u64(raf)
+
+        raf.seek(58)
+        val entrySize = u16(raf)
+        val count = u16(raf)
+
+        if (sectionOffset <= 0 ||
+            entrySize < 64 ||
+            count <= 0
+        ) return emptyList()
+
+        val tableSize = entrySize.toLong() * count.toLong()
+
+        if (!validRange(raf, sectionOffset, tableSize)) {
+            return emptyList()
         }
 
-        val raf = RandomAccessFile(file, "r")
+        val result = ArrayList<Section>(count)
 
-        try {
-            val length = raf.length()
-            val header = readAt(raf, length, 0, 64)
+        repeat(count) { index ->
+            val base = sectionOffset + index.toLong() * entrySize
 
-            require(
-                header[0] == 0x7f.toByte() &&
-                header[1] == 0x45.toByte() &&
-                header[2] == 0x4c.toByte() &&
-                header[3] == 0x46.toByte()
-            ) { "Invalid ELF magic" }
+            raf.seek(base + 4)
+            val type = u32(raf)
 
-            require(
-                header[4].toInt() == 2 &&
-                header[5].toInt() == 1
-            ) { "ELF64 Little-endian diperlukan" }
+            raf.seek(base + 24)
+            val offset = u64(raf)
+            val size = u64(raf)
+            val link = u32(raf).toInt()
 
-            require(u16(header, 18) == 183L) {
-                "Library bukan ARM64"
-            }
+            raf.seek(base + 56)
+            val sectionEntrySize = u64(raf)
 
-            val shoff = u64(header, 40)
-            val shentsize = u16(header, 58)
-            val shnum = u16(header, 60)
-
-            require(shentsize >= 64 && shnum in 1..8192) {
-                "Section header tidak valid"
-            }
-
-            checkBounds(length, shoff, shentsize * shnum)
-
-            val sections = ArrayList<Section>()
-
-            repeat(shnum.toInt()) { index ->
-                val base = shoff + index.toLong() * shentsize
-                val raw = readAt(raf, length, base, 64)
-
-                sections.add(
-                    Section(
-                        type = u32(raw, 4),
-                        offset = u64(raw, 24),
-                        size = u64(raw, 32),
-                        link = u32(raw, 40),
-                        info = u32(raw, 44),
-                        entsize = u64(raw, 56)
-                    )
+            result.add(
+                Section(
+                    index,
+                    type,
+                    offset,
+                    size,
+                    link,
+                    sectionEntrySize
                 )
-            }
-
-            return ElfData(raf, length, sections)
-        } catch (e: Exception) {
-            raf.close()
-            throw e
+            )
         }
+
+        return result
     }
 
     private fun readString(
-        data: ByteArray,
+        raf: RandomAccessFile,
+        section: Section,
         index: Long
     ): String {
-        if (index <= 0 || index >= data.size) return ""
+        if (index < 0 || index >= section.size) return ""
 
-        val start = index.toInt()
-        var end = start
-        val limit = minOf(data.size, start + 4096)
+        val start = section.offset + index
+        if (!validRange(raf, start, 1)) return ""
 
-        while (end < limit && data[end].toInt() != 0) {
-            end++
+        val limit = minOf(4096L, section.size - index)
+        val bytes = ByteArray(limit.toInt())
+
+        raf.seek(start)
+
+        var length = 0
+
+        while (length < bytes.size) {
+            val b = raf.read()
+            if (b < 0 || b == 0) break
+            bytes[length++] = b.toByte()
         }
 
-        return String(
-            data,
-            start,
-            end - start,
-            Charsets.UTF_8
-        )
+        return String(bytes, 0, length, Charsets.UTF_8)
     }
 
-    private fun relocationTypeName(type: Long): String {
-        return when (type) {
-            0L -> "R_AARCH64_NONE"
-            257L -> "R_AARCH64_ABS64"
-            258L -> "R_AARCH64_ABS32"
-            260L -> "R_AARCH64_PREL64"
-            261L -> "R_AARCH64_PREL32"
-            1024L -> "R_AARCH64_COPY"
-            1025L -> "R_AARCH64_GLOB_DAT"
-            1026L -> "R_AARCH64_JUMP_SLOT"
-            1027L -> "R_AARCH64_RELATIVE"
-            1028L -> "R_AARCH64_TLS_DTPMOD"
-            1029L -> "R_AARCH64_TLS_DTPREL"
-            1030L -> "R_AARCH64_TLS_TPREL"
-            1031L -> "R_AARCH64_TLSDESC"
-            1032L -> "R_AARCH64_IRELATIVE"
-            else -> "AARCH64_TYPE_$type"
-        }
-    }
+    private fun getSymbolTables(
+        sections: List<Section>
+    ): Map<Int, SymbolTable> {
+        val result = linkedMapOf<Int, SymbolTable>()
 
-    private fun analyzeRelocations(file: File): RelocationResult {
-        val elf = openElf(file)
+        for (section in sections) {
+            if (section.type != SHT_DYNSYM &&
+                section.type != SHT_SYMTAB
+            ) continue
 
-        elf.raf.use { raf ->
-            val sections = elf.sections
-            val imports = linkedSetOf<String>()
-            val types = linkedMapOf<Long, Long>()
-            val errors = mutableListOf<String>()
+            if (section.entrySize < ELF64_SYM_SIZE ||
+                section.entrySize <= 0
+            ) continue
 
-            var total = 0L
-            var relaCount = 0L
-            var relCount = 0L
-            var symbolRelocations = 0L
-            var noSymbolRelocations = 0L
-            var importedReferences = 0L
+            val strings = sections.getOrNull(section.link) ?: continue
 
-            val symbolSections = sections.mapIndexedNotNull { index, section ->
-                if (section.type == 11L || section.type == 2L) {
-                    index to section
-                } else {
-                    null
-                }
-            }.toMap()
+            if (strings.type != 3L) continue
 
-            val stringTables = mutableMapOf<Int, ByteArray>()
-
-            fun getStringTable(index: Int): ByteArray {
-                return stringTables.getOrPut(index) {
-                    require(index in sections.indices) {
-                        "Invalid string table index"
-                    }
-
-                    val section = sections[index]
-
-                    require(section.size <= 64L * 1024 * 1024) {
-                        "String table terlalu besar"
-                    }
-
-                    readAt(
-                        raf,
-                        elf.length,
-                        section.offset,
-                        section.size.toInt()
-                    )
-                }
-            }
-
-            val relocationSections = sections.filter {
-                it.type == 4L || it.type == 9L
-            }
-
-            require(relocationSections.isNotEmpty()) {
-                "Relocation sections tidak ditemukan"
-            }
-
-            for (relSection in relocationSections) {
-                try {
-                    val isRela = relSection.type == 4L
-                    val expectedSize = if (isRela) 24L else 16L
-
-                    require(relSection.entsize >= expectedSize) {
-                        "Invalid relocation entry size"
-                    }
-
-                    require(relSection.size % relSection.entsize == 0L) {
-                        "Invalid relocation section size"
-                    }
-
-                    checkBounds(
-                        elf.length,
-                        relSection.offset,
-                        relSection.size
-                    )
-
-                    val symbolSection = symbolSections[
-                        relSection.link.toInt()
-                    ]
-
-                    if (symbolSection == null) {
-                        errors.add(
-                            "Relocation section tanpa symbol table yang dikenali"
-                        )
-                        continue
-                    }
-
-                    val symbolIndex = relSection.link.toInt()
-                    val stringsIndex = symbolSection.link.toInt()
-
-                    require(stringsIndex in sections.indices) {
-                        "Invalid symbol string table"
-                    }
-
-                    val strings = getStringTable(stringsIndex)
-
-                    require(symbolSection.entsize >= 24L) {
-                        "Invalid dynamic symbol entry size"
-                    }
-
-                    val symbolCount =
-                        symbolSection.size / symbolSection.entsize
-
-                    val count = relSection.size / relSection.entsize
-
-                    require(count <= 5_000_000L) {
-                        "Relocation count terlalu besar"
-                    }
-
-                    var position = 0L
-
-                    while (position < count) {
-                        val batchEntries = minOf(
-                            1024L,
-                            count - position
-                        )
-
-                        val byteCount = batchEntries * relSection.entsize
-
-                        require(byteCount <= Int.MAX_VALUE) {
-                            "Relocation batch terlalu besar"
-                        }
-
-                        val batch = readAt(
-                            raf,
-                            elf.length,
-                            relSection.offset +
-                                position * relSection.entsize,
-                            byteCount.toInt()
-                        )
-
-                        repeat(batchEntries.toInt()) { i ->
-                            val base =
-                                (i * relSection.entsize).toInt()
-
-                            val info = u64(batch, base + 8)
-                            val type = info and 0xffffffffL
-                            val sym = info ushr 32
-
-                            total++
-
-                            if (isRela) relaCount++ else relCount++
-
-                            types[type] = (types[type] ?: 0L) + 1L
-
-                            if (sym == 0L) {
-                                noSymbolRelocations++
-                                return@repeat
-                            }
-
-                            symbolRelocations++
-
-                            if (sym >= symbolCount) {
-                                errors.add(
-                                    "Symbol index di luar batas: $sym"
-                                )
-                                return@repeat
-                            }
-
-                            val symbolOffset =
-                                symbolSection.offset +
-                                    sym * symbolSection.entsize
-
-                            val symbol = readAt(
-                                raf,
-                                elf.length,
-                                symbolOffset,
-                                24
-                            )
-
-                            val nameIndex = u32(symbol, 0)
-                            val sectionIndex = u16(symbol, 6)
-
-                            if (sectionIndex == 0L) {
-                                val name = readString(strings, nameIndex)
-
-                                if (name.isNotEmpty()) {
-                                    importedReferences++
-
-                                    if (imports.size < 200) {
-                                        imports.add(name)
-                                    }
-                                }
-                            }
-                        }
-
-                        position += batchEntries
-                    }
-
-                } catch (e: Exception) {
-                    errors.add(
-                        "${e.javaClass.simpleName}: ${e.message}"
-                    )
-                }
-            }
-
-            return RelocationResult(
-                fileName = file.name,
-                totalRelocations = total,
-                relaCount = relaCount,
-                relCount = relCount,
-                symbolRelocations = symbolRelocations,
-                noSymbolRelocations = noSymbolRelocations,
-                importedReferences = importedReferences,
-                uniqueImports = imports.toList(),
-                relocationTypes = types,
-                errors = errors.distinct()
+            result[section.index] = SymbolTable(
+                section,
+                strings,
+                section.size / section.entrySize
             )
         }
+
+        return result
     }
 
-    fun analyzeRelocations(stagingDir: File): String {
-        return try {
-            require(stagingDir.isDirectory) {
-                "Staging directory tidak ditemukan"
-            }
+    private fun readSymbolName(
+        raf: RandomAccessFile,
+        table: SymbolTable,
+        index: Long
+    ): String {
+        if (index < 0 || index >= table.count) return ""
 
-            val target = File(stagingDir, "libminecraftpe.so")
+        val position =
+            table.section.offset + index * table.section.entrySize
 
-            val result = analyzeRelocations(target)
+        if (!validRange(raf, position, ELF64_SYM_SIZE)) return ""
 
-            buildString {
-                appendLine("NEXORA STAGE 5I")
-                appendLine("ARM64 RELOCATION COMPATIBILITY ANALYSIS")
-                appendLine()
-                appendLine("TARGET: ${result.fileName}")
-                appendLine("ARCHITECTURE: AArch64")
-                appendLine()
-                appendLine("==============================")
-                appendLine("RELOCATION SUMMARY")
-                appendLine("==============================")
-                appendLine("Total relocations: ${result.totalRelocations}")
-                appendLine("RELA entries: ${result.relaCount}")
-                appendLine("REL entries: ${result.relCount}")
-                appendLine("Symbol relocations: ${result.symbolRelocations}")
-                appendLine("No-symbol relocations: ${result.noSymbolRelocations}")
-                appendLine("References to undefined symbols: ${result.importedReferences}")
-                appendLine("Unique imported symbols found: ${result.uniqueImports.size}")
-                appendLine()
-                appendLine("==============================")
-                appendLine("RELOCATION TYPES")
-                appendLine("==============================")
+        raf.seek(position)
+        val nameIndex = u32(raf)
 
-                result.relocationTypes.entries
-                    .sortedByDescending { it.value }
-                    .forEach {
-                        appendLine(
-                            "${relocationTypeName(it.key)}: ${it.value}"
-                        )
-                    }
+        return readString(raf, table.strings, nameIndex)
+    }
 
-                appendLine()
-                appendLine("==============================")
-                appendLine("IMPORTED SYMBOLS USED BY RELOCATIONS")
-                appendLine("==============================")
-
-                if (result.uniqueImports.isEmpty()) {
-                    appendLine("No imported symbols found in parsed relocations.")
-                } else {
-                    result.uniqueImports.forEach {
-                        appendLine("[RELOCATION IMPORT] $it")
-                    }
-                }
-
-                appendLine()
-                appendLine("==============================")
-                appendLine("ANALYSIS ERRORS")
-                appendLine("==============================")
-
-                if (result.errors.isEmpty()) {
-                    appendLine("None")
-                } else {
-                    result.errors.forEach {
-                        appendLine(it)
-                    }
-                }
-
-                appendLine()
-                appendLine("STAGE 5I ANALYSIS FINISHED")
-                appendLine()
-                appendLine(
-                    "Static relocation metadata analysis only."
-                )
-                appendLine(
-                    "This does not prove symbol provider or ABI compatibility."
-                )
-                appendLine(
-                    "No Minecraft library was loaded or modified."
-                )
-            }
-        } catch (e: Exception) {
-            "NEXORA STAGE 5I FAILED\n" +
-                "${e.javaClass.simpleName}: ${e.message}"
+    // STAGE 5C
+    fun analyze(file: File): String {
+        if (!file.isFile) {
+            return "ELF ANALYSIS FAILED\nFile not found: ${file.name}"
         }
-    }
 
-    data class Result(
-        val fileName: String,
-        val total: Long,
-        val defined: Long,
-        val undefined: Long,
-        val global: Long,
-        val weak: Long,
-        val imports: List<String>,
-        val exports: List<String>
-    )
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
 
-    private fun analyzeFile(file: File): Result {
-        val elf = openElf(file)
-
-        elf.raf.use { raf ->
-            var total = 0L
-            var defined = 0L
-            var undefined = 0L
-            var global = 0L
-            var weak = 0L
-
-            val imports = linkedSetOf<String>()
-            val exports = linkedSetOf<String>()
-
-            for (section in elf.sections.filter { it.type == 11L }) {
-                require(section.link < elf.sections.size) {
-                    "Invalid string table link"
+                if (!validateElf(raf)) {
+                    error("Invalid ELF64 AArch64 file")
                 }
 
-                val strings = elf.sections[section.link.toInt()]
+                val sections = readSections(raf)
+                val tables = getSymbolTables(sections).values
+                    .filter { it.section.type == SHT_DYNSYM }
 
-                require(section.entsize >= 24L &&
-                    section.size % section.entsize == 0L) {
-                    "Invalid symbol entry size"
+                if (tables.isEmpty()) {
+                    error("Dynamic symbol table not found")
                 }
 
-                checkBounds(elf.length, section.offset, section.size)
-                checkBounds(elf.length, strings.offset, strings.size)
+                var total = 0L
+                var defined = 0L
+                var undefined = 0L
+                var global = 0L
+                var weak = 0L
 
-                require(strings.size <= 64L * 1024 * 1024) {
-                    "String table terlalu besar"
-                }
+                val imports = linkedSetOf<String>()
+                val exports = linkedSetOf<String>()
 
-                val stringData = readAt(
-                    raf,
-                    elf.length,
-                    strings.offset,
-                    strings.size.toInt()
-                )
+                for (table in tables) {
+                    var index = 0L
 
-                val count = section.size / section.entsize
+                    while (index < table.count) {
+                        val position =
+                            table.section.offset +
+                                index * table.section.entrySize
 
-                require(count <= 2_000_000L) {
-                    "Symbol count terlalu besar"
-                }
+                        if (!validRange(raf, position, ELF64_SYM_SIZE)) {
+                            break
+                        }
 
-                var position = 0L
+                        raf.seek(position)
 
-                while (position < count) {
-                    val entries = minOf(2048L, count - position)
-                    val byteCount = entries * section.entsize
+                        val nameIndex = u32(raf)
+                        val info = raf.read()
+                        raf.skipBytes(1)
+                        val sectionIndex = u16(raf)
 
-                    val batch = readAt(
-                        raf,
-                        elf.length,
-                        section.offset + position * section.entsize,
-                        byteCount.toInt()
-                    )
-
-                    repeat(entries.toInt()) { i ->
-                        val base = (i * section.entsize).toInt()
-
-                        val nameIndex = u32(batch, base)
-                        val info = batch[base + 4].toInt() and 255
-                        val shndx = u16(batch, base + 6)
-                        val binding = info shr 4
-
-                        if (nameIndex == 0L) return@repeat
-
-                        val name = readString(stringData, nameIndex)
-                        if (name.isEmpty()) return@repeat
+                        if (info < 0) break
 
                         total++
 
-                        if (shndx == 0L) {
+                        val name = if (nameIndex != 0L) {
+                            readString(raf, table.strings, nameIndex)
+                        } else ""
+
+                        if (sectionIndex == 0) {
                             undefined++
-                            if (imports.size < 40) imports.add(name)
+                            if (name.isNotEmpty()) imports.add(name)
                         } else {
                             defined++
-                            if (binding == 1 || binding == 2) {
-                                if (exports.size < 40) exports.add(name)
-                            }
+                            if (name.isNotEmpty()) exports.add(name)
                         }
 
-                        if (binding == 1) global++
-                        if (binding == 2) weak++
-                    }
+                        when (info ushr 4) {
+                            1 -> global++
+                            2 -> weak++
+                        }
 
-                    position += entries
+                        index++
+                    }
+                }
+
+                buildString {
+                    appendLine("NEXORA ELF SYMBOL ANALYSIS")
+                    appendLine()
+                    appendLine("FILE: ${file.name}")
+                    appendLine("FORMAT: ELF64 AArch64")
+                    appendLine()
+                    appendLine("==============================")
+                    appendLine("SYMBOL SUMMARY")
+                    appendLine("==============================")
+                    appendLine("Total symbols: $total")
+                    appendLine("Defined symbols: $defined")
+                    appendLine("Undefined symbols: $undefined")
+                    appendLine("Global symbols: $global")
+                    appendLine("Weak symbols: $weak")
+                    appendLine("Unique imports: ${imports.size}")
+                    appendLine("Unique exports: ${exports.size}")
+                    appendLine()
+                    appendLine("STATIC ANALYSIS ONLY")
                 }
             }
-
-            return Result(
-                fileName = file.name,
-                total = total,
-                defined = defined,
-                undefined = undefined,
-                global = global,
-                weak = weak,
-                imports = imports.toList(),
-                exports = exports.toList()
-            )
+        } catch (e: Exception) {
+            "ELF ANALYSIS FAILED\n${e.javaClass.simpleName}: ${e.message}"
         }
     }
 
-    fun analyze(file: File): String {
-        return try {
-            val r = analyzeFile(file)
+    // Internal relocation parser; deliberately has a different name.
+    private fun analyzeRelocationFile(file: File): RelocationStats {
+        val result = RelocationStats(file.name)
 
-            buildString {
-                appendLine("FILE: ${r.fileName}")
-                appendLine("ARCHITECTURE: AArch64")
-                appendLine()
-                appendLine("DYNAMIC SYMBOL SUMMARY")
-                appendLine("Total: ${r.total}")
-                appendLine("Defined: ${r.defined}")
-                appendLine("Undefined: ${r.undefined}")
-                appendLine("Global: ${r.global}")
-                appendLine("Weak: ${r.weak}")
-                appendLine()
-                appendLine("EXPORTED SYMBOLS")
-                r.exports.forEach { appendLine("[EXPORT] $it") }
-                appendLine()
-                appendLine("REQUIRED SYMBOLS")
-                r.imports.forEach { appendLine("[IMPORT] $it") }
-                appendLine()
-                appendLine("STATIC SYMBOL ANALYSIS COMPLETE")
+        RandomAccessFile(file, "r").use { raf ->
+
+            if (!validateElf(raf)) {
+                result.errors.add("Invalid ELF64 AArch64 file")
+                return result
             }
-        } catch (e: Exception) {
-            "SYMBOL ANALYSIS FAILED\n" +
-                "${e.javaClass.simpleName}: ${e.message}"
+
+            val sections = readSections(raf)
+            val tables = getSymbolTables(sections)
+
+            for (section in sections) {
+                val isRela = section.type == SHT_RELA
+                val isRel = section.type == SHT_REL
+
+                if (!isRela && !isRel) continue
+
+                val minimumEntrySize = if (isRela) 24L else 16L
+
+                val entrySize = if (section.entrySize >= minimumEntrySize) {
+                    section.entrySize
+                } else {
+                    minimumEntrySize
+                }
+
+                if (section.offset < 0 ||
+                    section.size < 0 ||
+                    !validRange(raf, section.offset, section.size)
+                ) {
+                    result.errors.add(
+                        "Invalid relocation section ${section.index}"
+                    )
+                    continue
+                }
+
+                val count = section.size / entrySize
+                val symbolTable = tables[section.link]
+
+                if (isRela) result.rela += count
+                else result.rel += count
+
+                var index = 0L
+
+                while (index < count) {
+                    val position = section.offset + index * entrySize
+
+                    if (!validRange(raf, position, minimumEntrySize)) {
+                        result.errors.add(
+                            "Invalid relocation entry in section ${section.index}"
+                        )
+                        break
+                    }
+
+                    raf.seek(position + 8)
+                    val info = u64(raf)
+
+                    val symbolIndex = info ushr 32
+                    val relocationType = info and 0xFFFFFFFFL
+
+                    result.total++
+
+                    result.types[relocationType] =
+                        (result.types[relocationType] ?: 0L) + 1L
+
+                    if (symbolIndex == 0L) {
+                        result.noSymbolReferences++
+                    } else {
+                        result.symbolReferences++
+
+                        if (symbolTable != null &&
+                            symbolIndex < symbolTable.count
+                        ) {
+                            val name = readSymbolName(
+                                raf,
+                                symbolTable,
+                                symbolIndex
+                            )
+
+                            val symbolPosition =
+                                symbolTable.section.offset +
+                                    symbolIndex *
+                                    symbolTable.section.entrySize
+
+                            raf.seek(symbolPosition + 6)
+                            val symbolSectionIndex = u16(raf)
+
+                            if (symbolSectionIndex == 0 &&
+                                name.isNotEmpty()
+                            ) {
+                                result.importedReferences++
+                                result.imports.add(name)
+                            }
+                        }
+                    }
+
+                    index++
+                }
+            }
+        }
+
+        return result
+    }
+
+    // STAGE 5I
+    fun analyzeRelocations(stagingDir: File): String {
+        if (!stagingDir.isDirectory) {
+            return "STAGE 5I FAILED\nStaging directory not found."
+        }
+
+        val files = stagingDir.listFiles()
+            ?.filter {
+                it.isFile &&
+                    it.extension.equals("so", ignoreCase = true)
+            }
+            ?.sortedBy { it.name }
+            ?: emptyList()
+
+        if (files.isEmpty()) {
+            return "STAGE 5I FAILED\nNo staged libraries found."
+        }
+
+        return buildString {
+            appendLine("NEXORA STAGE 5I")
+            appendLine("ARM64 RELOCATION ANALYSIS")
+            appendLine()
+            appendLine("STAGED LIBRARIES: ${files.size}")
+            appendLine()
+
+            var successful = 0
+            var failed = 0
+
+            var totalRelocations = 0L
+            var totalRela = 0L
+            var totalRel = 0L
+            var totalSymbolReferences = 0L
+            var totalNoSymbolReferences = 0L
+            var totalImportedReferences = 0L
+
+            val allImports = linkedSetOf<String>()
+            val allTypes = linkedMapOf<Long, Long>()
+
+            for (file in files) {
+                appendLine("==============================")
+                appendLine("LIBRARY: ${file.name}")
+                appendLine("==============================")
+
+                try {
+                    val stats = analyzeRelocationFile(file)
+
+                    if (stats.errors.isNotEmpty()) {
+                        failed++
+                        appendLine("STATUS: ANALYSIS ERROR")
+                        stats.errors.forEach { appendLine("ERROR: $it") }
+                        appendLine()
+                        continue
+                    }
+
+                    successful++
+
+                    totalRelocations += stats.total
+                    totalRela += stats.rela
+                    totalRel += stats.rel
+                    totalSymbolReferences += stats.symbolReferences
+                    totalNoSymbolReferences += stats.noSymbolReferences
+                    totalImportedReferences += stats.importedReferences
+
+                    allImports.addAll(stats.imports)
+
+                    stats.types.forEach { (type, count) ->
+                        allTypes[type] =
+                            (allTypes[type] ?: 0L) + count
+                    }
+
+                    appendLine("STATUS: ANALYSIS COMPLETE")
+                    appendLine("Total relocations: ${stats.total}")
+                    appendLine("RELA entries: ${stats.rela}")
+                    appendLine("REL entries: ${stats.rel}")
+                    appendLine("Symbol references: ${stats.symbolReferences}")
+                    appendLine("No-symbol references: ${stats.noSymbolReferences}")
+                    appendLine("Imported references: ${stats.importedReferences}")
+                    appendLine("Unique imported symbols: ${stats.imports.size}")
+                    appendLine()
+                } catch (e: Exception) {
+                    failed++
+                    appendLine("STATUS: ANALYSIS FAILED")
+                    appendLine("${e.javaClass.simpleName}: ${e.message}")
+                    appendLine()
+                }
+            }
+
+            appendLine("==============================")
+            appendLine("STAGE 5I SUMMARY")
+            appendLine("==============================")
+            appendLine("Successful libraries: $successful")
+            appendLine("Failed libraries: $failed")
+            appendLine("Total relocations: $totalRelocations")
+            appendLine("RELA entries: $totalRela")
+            appendLine("REL entries: $totalRel")
+            appendLine("Symbol references: $totalSymbolReferences")
+            appendLine("No-symbol references: $totalNoSymbolReferences")
+            appendLine("Imported references: $totalImportedReferences")
+            appendLine("Unique imported symbols: ${allImports.size}")
+            appendLine()
+            appendLine("RELOCATION TYPE DISTRIBUTION")
+
+            allTypes.entries
+                .sortedByDescending { it.value }
+                .take(20)
+                .forEach { (type, count) ->
+                    appendLine(
+                        "TYPE 0x${type.toString(16).uppercase()}: $count"
+                    )
+                }
+
+            appendLine()
+            appendLine("STATIC ELF RELOCATION ANALYSIS ONLY.")
+            appendLine("This does not prove runtime linker compatibility.")
+            appendLine("No Minecraft library was loaded or modified.")
         }
     }
 }
