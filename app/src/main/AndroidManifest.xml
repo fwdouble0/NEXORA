@@ -9,8 +9,8 @@
     <application
         android:allowBackup="false"
         android:label="NEXORA"
-        android:theme="@android:style/Theme.Material.NoActionBar"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
             android:name=".HostedGameActivity"
