@@ -31,7 +31,8 @@ class MainActivity : Activity() {
             "libdl.so",
             "libandroid.so",
             "libm.so",
-            "libc.so"
+            "libc.so",
+            "libz.so"
         )
 
         init {
@@ -675,8 +676,6 @@ class MainActivity : Activity() {
             appendLine("Minecraft has not been launched.")
         }
     }
-
-    // STAGE 4C
 
     private data class DependencyEdge(
         val from: String,
