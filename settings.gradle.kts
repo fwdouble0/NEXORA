@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "NEXORA"
-include(":app")
+include(":app", ":minecraft-api-stubs")
