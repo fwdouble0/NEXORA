@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.graphics.Color
@@ -27,12 +28,16 @@ class HostedGameActivity : Activity() {
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
 
+    private lateinit var reportView: TextView
+    private lateinit var subtitleView: TextView
+
+    private var completeReport = ""
+    private var launchedMinecraft = false
+
     private external fun nativeHostBootstrap(
         stagingPath: String,
         processName: String
     ): String
-
-    private var completeReport: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,7 +56,7 @@ class HostedGameActivity : Activity() {
             gravity = Gravity.CENTER
         }
 
-        val subtitle = TextView(this).apply {
+        subtitleView = TextView(this).apply {
             text = "NATIVE RUNTIME ENVIRONMENT"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
@@ -59,7 +64,7 @@ class HostedGameActivity : Activity() {
             setPadding(0, 8, 0, 18)
         }
 
-        val report = TextView(this).apply {
+        reportView = TextView(this).apply {
             textSize = 13f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.rgb(220, 225, 235))
@@ -73,14 +78,20 @@ class HostedGameActivity : Activity() {
         val scrollView = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = true
-
             addView(
-                report,
+                reportView,
                 ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
+        }
+
+        val launchButton = Button(this).apply {
+            text = "LAUNCH INSTALLED MINECRAFT"
+            setOnClickListener {
+                launchMinecraft()
+            }
         }
 
         val copyButton = Button(this).apply {
@@ -100,7 +111,7 @@ class HostedGameActivity : Activity() {
         root.addView(title)
 
         root.addView(
-            subtitle,
+            subtitleView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -113,6 +124,14 @@ class HostedGameActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
+            )
+        )
+
+        root.addView(
+            launchButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
 
@@ -135,7 +154,76 @@ class HostedGameActivity : Activity() {
         setContentView(root)
 
         completeReport = buildHostReport()
-        report.text = completeReport
+        reportView.text = completeReport
+    }
+
+    private fun launchMinecraft() {
+        val launchIntent = packageManager
+            .getLaunchIntentForPackage(MC_PACKAGE)
+
+        if (launchIntent == null) {
+            Toast.makeText(
+                this,
+                "Minecraft launcher activity tidak ditemukan.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        try {
+            launchedMinecraft = true
+
+            launchIntent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+            )
+
+            startActivity(launchIntent)
+
+            subtitleView.text = "MINECRAFT LAUNCH REQUEST SENT"
+
+            appendReport(
+                "\n\nEXTERNAL GAME LAUNCH\n" +
+                "STATUS: LAUNCH REQUEST SENT\n" +
+                "PACKAGE: $MC_PACKAGE\n" +
+                "MODE: ANDROID APP LAUNCH\n" +
+                "PROCESS: SEPARATE FROM NEXORA"
+            )
+
+        } catch (e: Exception) {
+            launchedMinecraft = false
+
+            appendReport(
+                "\n\nMINECRAFT LAUNCH FAILED\n" +
+                "${e.javaClass.simpleName}: ${e.message}"
+            )
+
+            Toast.makeText(
+                this,
+                "Gagal membuka Minecraft: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+
+        if (launchedMinecraft) {
+            launchedMinecraft = false
+
+            subtitleView.text = "NEXORA RUNTIME RESUMED"
+
+            appendReport(
+                "\n\nNEXORA ACTIVITY RESUMED\n" +
+                "Minecraft was launched through Android.\n" +
+                "Minecraft remains a separate application process."
+            )
+        }
+    }
+
+    private fun appendReport(message: String) {
+        completeReport += message
+        reportView.text = completeReport
     }
 
     private fun copyReport() {
@@ -209,7 +297,9 @@ class HostedGameActivity : Activity() {
         return buildString {
 
             appendLine("NEXORA GAME HOST")
+            appendLine("==============================")
             appendLine()
+
             appendLine("PROCESS")
             appendLine(processName)
             appendLine()
@@ -234,8 +324,13 @@ class HostedGameActivity : Activity() {
             appendLine(nativeReport)
 
             appendLine()
-            appendLine("MINECRAFT STATUS")
-            appendLine("Minecraft library has NOT been loaded.")
+            appendLine("GAME LAUNCH")
+            appendLine("Ready to launch installed Minecraft.")
+
+            appendLine()
+            appendLine("MINECRAFT RUNTIME")
+            appendLine("Native in-process hosting: NOT IMPLEMENTED")
+            appendLine("External Android launch: AVAILABLE")
         }
     }
 }
