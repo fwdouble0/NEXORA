@@ -16,26 +16,19 @@ class NexoraApplication : Application() {
         instance = this
 
         try {
-            // Read Minecraft APK information without creating
-            // a foreign package context.
             val gameInfo = packageManager.getApplicationInfo(
                 MC_PACKAGE,
                 PackageManager.GET_META_DATA
             )
 
             val ownInfo = applicationInfo
-
             val dexPaths = ArrayList<String>()
 
             dexPaths += ownInfo.sourceDir
-            ownInfo.splitSourceDirs?.let {
-                dexPaths.addAll(it)
-            }
+            ownInfo.splitSourceDirs?.let { dexPaths.addAll(it) }
 
             dexPaths += gameInfo.sourceDir
-            gameInfo.splitSourceDirs?.let {
-                dexPaths.addAll(it)
-            }
+            gameInfo.splitSourceDirs?.let { dexPaths.addAll(it) }
 
             dexPaths.distinct().forEach { path ->
                 require(File(path).isFile) {
@@ -76,15 +69,25 @@ class NexoraApplication : Application() {
             Log.i(TAG, "DEX paths: ${dexPaths.size}")
             Log.i(TAG, "Native paths: $nativePaths")
 
-            // Verify Minecraft Activity class resolution.
             val gameActivity = loader.loadClass(
                 "com.mojang.minecraftpe.MainActivity"
             )
 
-            Log.i(
-                TAG,
-                "Minecraft MainActivity found: ${gameActivity.name}"
+            require(gameActivity.classLoader === loader) {
+                "Minecraft MainActivity was not loaded by game classloader"
+            }
+
+            val nativeBridge = loader.loadClass(
+                NATIVE_BRIDGE
             )
+
+            require(nativeBridge.classLoader === loader) {
+                "Native bridge was not loaded by game classloader"
+            }
+
+            Log.i(TAG, "Minecraft MainActivity: ${gameActivity.name}")
+            Log.i(TAG, "Native bridge: ${nativeBridge.name}")
+            Log.i(TAG, "Native bridge classloader verified")
 
             classLoaderError = null
 
@@ -108,6 +111,9 @@ class NexoraApplication : Application() {
         private const val TAG = "NEXORA-CLASSLOADER"
 
         const val MC_PACKAGE = "com.mojang.minecraftpe"
+
+        const val NATIVE_BRIDGE =
+            "dev.nexora.host.GameProcessNativeLoader"
 
         @Volatile
         var instance: NexoraApplication? = null
@@ -164,6 +170,7 @@ class NexoraGameClassLoader(
 
     private fun isChildFirst(name: String): Boolean {
         return name == "dev.nexora.host.HostedMinecraftActivity" ||
+            name == NexoraApplication.NATIVE_BRIDGE ||
             name.startsWith("com.mojang.minecraftpe.") ||
             name.startsWith("com.google.androidgamesdk.")
     }
