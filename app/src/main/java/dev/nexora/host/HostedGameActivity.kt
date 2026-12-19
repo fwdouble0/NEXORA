@@ -28,6 +28,7 @@ class HostedGameActivity : Activity() {
 
     companion object {
         private const val MC_PACKAGE = "com.mojang.minecraftpe"
+
         private const val HOST_ACTIVITY =
             "dev.nexora.host.HostedMinecraftActivity"
 
@@ -51,11 +52,6 @@ class HostedGameActivity : Activity() {
 
     private var completeReport = ""
     private var launchedMinecraft = false
-
-    private external fun nativeHostBootstrap(
-        stagingPath: String,
-        processName: String
-    ): String
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -98,6 +94,7 @@ class HostedGameActivity : Activity() {
         val scrollView = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = true
+
             addView(
                 reportView,
                 ViewGroup.LayoutParams(
@@ -205,19 +202,37 @@ class HostedGameActivity : Activity() {
                     }
                 )
             } catch (_: Throwable) {
-                // Preserve the original crash handler.
+                // Preserve original crash handler.
             }
 
             previousHandler?.uncaughtException(thread, error)
         }
     }
 
+    /**
+     * MagicLoader-style pre-boot:
+     * load the staged dependency graph before Android
+     * instantiates HostedMinecraftActivity.
+     */
     private fun launchMinecraft() {
         try {
             launchFile.parentFile?.mkdirs()
-
             traceFile.parentFile?.mkdirs()
+
+            // Clear trace for this launch attempt.
             traceFile.writeText("")
+
+            appendReport(
+                "\n\nNEXORA MAGICLOADER-STYLE PRE-BOOT\n" +
+                "Preparing Minecraft native dependencies..."
+            )
+
+            subtitleView.text = "LOADING MINECRAFT RUNTIME"
+
+            // This must happen BEFORE startActivity().
+            val loadReport = MinecraftLibraryLoader.load(this)
+
+            appendReport("\n\n$loadReport")
 
             launchFile.writeText(
                 buildString {
@@ -225,40 +240,40 @@ class HostedGameActivity : Activity() {
                     appendLine("TIME: ${System.currentTimeMillis()}")
                     appendLine("TARGET: $HOST_ACTIVITY")
                     appendLine("PROCESS: $packageName$GAME_PROCESS_SUFFIX")
+                    appendLine("PRE-BOOT LIBRARIES: LOADED")
+                    appendLine("MINECRAFT CORE: LOADED")
                 }
             )
+
+            appendReport(
+                "\n\nSTARTING HOSTED MINECRAFT ACTIVITY\n" +
+                "Native dependencies loaded before Activity creation."
+            )
+
+            subtitleView.text = "STARTING MINECRAFT"
+
+            launchedMinecraft = true
 
             val intent = Intent().apply {
                 setClassName(packageName, HOST_ACTIVITY)
             }
 
-            launchedMinecraft = true
-
-            appendReport(
-                "\n\nNEXORA HOST LAUNCH\n" +
-                "STATUS: ACTIVITY START REQUEST SENT\n" +
-                "TARGET: $HOST_ACTIVITY\n" +
-                "PROCESS: $packageName$GAME_PROCESS_SUFFIX\n" +
-                "TRACE: CLEARED FOR THIS ATTEMPT"
-            )
-
-            subtitleView.text = "STARTING IN-PROCESS HOST"
-
             startActivity(intent)
 
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             launchedMinecraft = false
 
             appendReport(
-                "\n\nNEXORA HOST START FAILED\n" +
-                "${e.javaClass.simpleName}: ${e.message}"
+                "\n\nNEXORA PRE-BOOT / HOST FAILED\n" +
+                "${t.javaClass.name}: ${t.message}\n\n" +
+                t.stackTraceToString()
             )
 
             refreshReport()
 
             Toast.makeText(
                 this,
-                "NEXORA host gagal: ${e.message}",
+                "NEXORA host failed: ${t.message}",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -288,7 +303,6 @@ class HostedGameActivity : Activity() {
 
         completeReport = buildString {
             append(buildHostReport())
-
             appendLine()
             appendLine()
             appendLine("HOST ACTIVITY TRACE")
@@ -318,7 +332,6 @@ class HostedGameActivity : Activity() {
     }
 
     private fun getPreviousGameExitReport(): String {
-
         if (Build.VERSION.SDK_INT < 30) {
             return buildString {
                 appendLine("PREVIOUS GAME PROCESS EXIT")
@@ -357,7 +370,6 @@ class HostedGameActivity : Activity() {
                 }
 
                 for ((index, exit) in gameExits.withIndex()) {
-
                     appendLine("EXIT RECORD ${index + 1}")
                     appendLine("------------------------------")
                     appendLine("PID: ${exit.pid}")
@@ -373,7 +385,6 @@ class HostedGameActivity : Activity() {
                     appendLine()
                 }
             }
-
         } catch (t: Throwable) {
             buildString {
                 appendLine("PREVIOUS GAME PROCESS EXIT")
@@ -466,7 +477,6 @@ class HostedGameActivity : Activity() {
     }
 
     private fun buildHostReport(): String {
-
         val processName = try {
             File("/proc/self/cmdline")
                 .readText()
@@ -486,8 +496,8 @@ class HostedGameActivity : Activity() {
         val libraries = stagingDir.listFiles()
             ?.filter {
                 it.isFile &&
-                    it.extension == "so" &&
-                    it.length() > 0
+                it.extension == "so" &&
+                it.length() > 0
             }
             ?: emptyList()
 
@@ -496,21 +506,16 @@ class HostedGameActivity : Activity() {
             "libminecraftpe.so"
         )
 
-        val nativeReport = try {
-            System.loadLibrary("nexora_core")
-
-            nativeHostBootstrap(
-                stagingDir.absolutePath,
-                processName
-            )
-        } catch (e: UnsatisfiedLinkError) {
-            "NATIVE BOOTSTRAP FAILED\n${e.message}"
-        } catch (e: Exception) {
-            "NATIVE BOOTSTRAP ERROR\n${e.message}"
-        }
+        // IMPORTANT:
+        // Do not load native libraries from report generation.
+        // The actual dependency load belongs to launchMinecraft().
+        val nativeReport =
+            "STAGE 6B PRELOAD: DISABLED\n" +
+            "Dependency loading is handled by MinecraftLibraryLoader " +
+            "during the launch pre-boot sequence.\n" +
+            "No native game libraries are loaded while building this report."
 
         return buildString {
-
             appendLine("NEXORA GAME HOST")
             appendLine("==============================")
             appendLine()
@@ -521,14 +526,14 @@ class HostedGameActivity : Activity() {
 
             appendLine(
                 "GAME INSTALLED: " +
-                    if (minecraftInstalled) "YES" else "NO"
+                if (minecraftInstalled) "YES" else "NO"
             )
 
             appendLine("STAGED LIBRARIES: ${libraries.size}")
 
             appendLine(
                 "MINECRAFT LIBRARY: " +
-                    if (minecraftLibrary.isFile) "FOUND" else "MISSING"
+                if (minecraftLibrary.isFile) "FOUND" else "MISSING"
             )
 
             appendLine()
