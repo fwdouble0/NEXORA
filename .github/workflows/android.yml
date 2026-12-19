@@ -3,9 +3,11 @@ name: Android Build
 
 on:
   push:
-    branches: ["main"]
+    branches:
+      - main
   pull_request:
-    branches: ["main"]
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
@@ -30,29 +32,44 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Build debug APK and inspect native outputs
+      - name: Build and inspect native libraries
         shell: bash
         run: |
           set +e
-          gradle assembleDebug --stacktrace --info
+
+          echo "===== BUILD START ====="
+          gradle assembleDebug --stacktrace --info --rerun-tasks --console=plain
           BUILD_STATUS=$?
 
-          echo "===== NATIVE LIBRARY OUTPUT SEARCH ====="
+          echo ""
+          echo "===== PLAYFAB OUTPUT FILES ====="
+          find app -type f -iname "*playfab*" -print 2>/dev/null
 
+          echo ""
+          echo "===== ALL NATIVE OUTPUTS ====="
           find app/.cxx app/build/intermediates/cxx app/build/outputs \
-            -type f \( \
-              -name "libPlayFabMultiplayer.so" \
-              -o -name "libMallocRedirect.so" \
-              -o -name "libnexora_core.so" \
-            \) -print 2>/dev/null
+            -type f -name "*.so" -print 2>/dev/null
 
-          echo "===== CMAKE NINJA TARGET FILES ====="
-
+          echo ""
+          echo "===== NINJA BUILD FILES ====="
           find app/.cxx -type f -name "build.ninja" -print 2>/dev/null
 
-          exit $BUILD_STATUS
+          echo ""
+          echo "===== NINJA PLAYFAB RULES ====="
+          find app/.cxx -type f -name "build.ninja" \
+            -exec grep -n -A 8 -B 5 "playfab_stub.S" {} \; 2>/dev/null
 
-      - name: Upload APK
+          echo ""
+          echo "===== NINJA PLAYFAB TARGETS ====="
+          find app/.cxx -type f -name "build.ninja" \
+            -exec grep -n -A 5 -B 3 "PlayFabMultiplayer" {} \; 2>/dev/null
+
+          echo ""
+          echo "===== BUILD STATUS: $BUILD_STATUS ====="
+
+          exit "$BUILD_STATUS"
+
+      - name: Upload debug APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
