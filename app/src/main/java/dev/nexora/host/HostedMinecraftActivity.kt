@@ -2,7 +2,6 @@
 package dev.nexora.host
 
 import android.content.res.AssetManager
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import com.mojang.minecraftpe.MainActivity
@@ -19,41 +18,74 @@ class HostedMinecraftActivity : MainActivity() {
 
     private var mergedAssets: AssetManager? = null
 
-    /**
-     * Make native GameActivity use the prepared Minecraft classloader.
-     */
+    private fun hostTrace(message: String) {
+        Log.i(TAG, message)
+
+        try {
+            val directory = File(filesDir, "nexora")
+            directory.mkdirs()
+
+            File(directory, "host_trace.txt").appendText(
+                "${System.currentTimeMillis()} | ACTIVITY | $message\n"
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "Cannot write host trace", t)
+        }
+    }
+
     override fun getClassLoader(): ClassLoader {
         return NexoraApplication.gameClassLoader
             ?: super.getClassLoader()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        hostTrace("ON_CREATE ENTERED")
+
         try {
+            hostTrace("BEFORE NATIVE LIBRARY LOADING")
+
             val loadReport = loadMinecraftLibraries()
+
+            hostTrace("NATIVE LIBRARIES LOADED")
             Log.i(TAG, loadReport)
+
             forceWebview = true
+
+            hostTrace("BEFORE MINECRAFT SUPER ON_CREATE")
+
+            super.onCreate(savedInstanceState)
+
+            hostTrace("MINECRAFT SUPER ON_CREATE RETURNED")
+
+            applySavedDisplayMode()
+
+            hostTrace("HOST INITIALIZATION COMPLETED")
+
         } catch (t: Throwable) {
-            Log.e(TAG, "Minecraft native dependency loading failed", t)
+            hostTrace(
+                "INITIALIZATION FAILED: ${Log.getStackTraceString(t)}"
+            )
+
+            Log.e(TAG, "Minecraft host initialization failed", t)
+
             throw RuntimeException(
-                "NEXORA could not load Minecraft native dependencies: ${t.message}",
+                "NEXORA host initialization failed: ${t.message}",
                 t
             )
         }
-
-        super.onCreate(savedInstanceState)
-        applySavedDisplayMode()
     }
 
     /**
      * Merge Minecraft APK/split APK assets with NEXORA assets.
-     * Uses PackageManager instead of creating a foreign package Context.
      */
     override fun getAssets(): AssetManager {
         mergedAssets?.let { return it }
 
         try {
             val manager =
-                AssetManager::class.java.getDeclaredConstructor().newInstance()
+                AssetManager::class.java
+                    .getDeclaredConstructor()
+                    .newInstance()
 
             val addAssetPath = AssetManager::class.java.getMethod(
                 "addAssetPath",
@@ -66,32 +98,32 @@ class HostedMinecraftActivity : MainActivity() {
             )
 
             fun addPath(path: String) {
-                val cookie = addAssetPath.invoke(manager, path) as Int
+                val cookie =
+                    addAssetPath.invoke(manager, path) as Int
+
                 check(cookie != 0) {
                     "AssetManager rejected APK path: $path"
                 }
             }
 
-            // Minecraft base APK.
             addPath(gameInfo.sourceDir)
 
-            // Minecraft split APKs.
-            gameInfo.splitSourceDirs?.forEach { path ->
-                addPath(path)
+            gameInfo.splitSourceDirs?.forEach {
+                addPath(it)
             }
 
-            // NEXORA base APK and splits.
             addPath(applicationInfo.sourceDir)
 
-            applicationInfo.splitSourceDirs?.forEach { path ->
-                addPath(path)
+            applicationInfo.splitSourceDirs?.forEach {
+                addPath(it)
             }
 
             mergedAssets = manager
             return manager
 
         } catch (t: Throwable) {
-            Log.e(TAG, "Merged Minecraft AssetManager creation failed", t)
+            Log.e(TAG, "Merged AssetManager creation failed", t)
+
             throw IllegalStateException(
                 "Cannot create Minecraft AssetManager",
                 t
@@ -190,10 +222,13 @@ class HostedMinecraftActivity : MainActivity() {
         for (name in order) {
             val file = byName[name] ?: continue
 
+            hostTrace("LOADING NATIVE LIBRARY: $name")
+
             System.load(file.absolutePath)
 
             loaded += name
-            Log.i(TAG, "Loaded ${file.name}")
+
+            hostTrace("NATIVE LIBRARY LOADED: $name")
         }
 
         require(loaded.contains(main)) {
@@ -410,18 +445,12 @@ class HostedMinecraftActivity : MainActivity() {
 
         if (mode != "HIGHEST") return
 
-        val display =
-            if (Build.VERSION.SDK_INT >= 30) {
-                display
-            } else {
-                windowManager.defaultDisplay
-            }
+        @Suppress("DEPRECATION")
+        val currentDisplay = windowManager.defaultDisplay
 
-        if (display == null) return
+        val current = currentDisplay.mode
 
-        val current = display.mode
-
-        val fastest = display.supportedModes
+        val fastest = currentDisplay.supportedModes
             .filter {
                 it.physicalWidth == current.physicalWidth &&
                     it.physicalHeight == current.physicalHeight
