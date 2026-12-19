@@ -17,7 +17,10 @@ add_library(
 
 set_target_properties(
     nexora_playfab_stub
-    PROPERTIES OUTPUT_NAME "PlayFabMultiplayer"
+    PROPERTIES
+    OUTPUT_NAME "PlayFabMultiplayer"
+    PREFIX "lib"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
 )
 
 add_library(
@@ -28,13 +31,13 @@ add_library(
 
 set_target_properties(
     nexora_malloc_redirect_stub
-    PROPERTIES OUTPUT_NAME "MallocRedirect"
+    PROPERTIES
+    OUTPUT_NAME "MallocRedirect"
+    PREFIX "lib"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
 )
 
-find_library(
-    log-lib
-    log
-)
+find_library(log-lib log)
 
 target_link_libraries(
     nexora_core
