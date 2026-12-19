@@ -7,11 +7,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Bundle
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Bundle
+import android.view.Display
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -23,6 +25,10 @@ class HostedGameActivity : Activity() {
 
     companion object {
         private const val MC_PACKAGE = "com.mojang.minecraftpe"
+        private const val PREFS_NAME = "nexora_frame_pacing"
+        private const val PREF_MODE = "display_mode"
+        private const val MODE_SYSTEM = "SYSTEM"
+        private const val MODE_HIGHEST = "HIGHEST"
     }
 
     private val stagingDir: File
@@ -30,9 +36,11 @@ class HostedGameActivity : Activity() {
 
     private lateinit var reportView: TextView
     private lateinit var subtitleView: TextView
+    private lateinit var frameButton: Button
 
     private var completeReport = ""
     private var launchedMinecraft = false
+    private var frameMode = MODE_HIGHEST
 
     private external fun nativeHostBootstrap(
         stagingPath: String,
@@ -41,6 +49,11 @@ class HostedGameActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        frameMode = getSharedPreferences(
+            PREFS_NAME,
+            Context.MODE_PRIVATE
+        ).getString(PREF_MODE, MODE_HIGHEST) ?: MODE_HIGHEST
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -94,6 +107,12 @@ class HostedGameActivity : Activity() {
             }
         }
 
+        frameButton = Button(this).apply {
+            setOnClickListener {
+                toggleFrameMode()
+            }
+        }
+
         val copyButton = Button(this).apply {
             text = "COPY REPORT"
             setOnClickListener {
@@ -128,6 +147,14 @@ class HostedGameActivity : Activity() {
         )
 
         root.addView(
+            frameButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        root.addView(
             launchButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -153,8 +180,104 @@ class HostedGameActivity : Activity() {
 
         setContentView(root)
 
+        applyFrameMode()
+        updateFrameButton()
+
         completeReport = buildHostReport()
         reportView.text = completeReport
+
+        appendReport("\n\n${buildFrameReport()}")
+    }
+
+    private fun toggleFrameMode() {
+        frameMode = if (frameMode == MODE_HIGHEST) {
+            MODE_SYSTEM
+        } else {
+            MODE_HIGHEST
+        }
+
+        getSharedPreferences(
+            PREFS_NAME,
+            Context.MODE_PRIVATE
+        ).edit()
+            .putString(PREF_MODE, frameMode)
+            .apply()
+
+        val result = applyFrameMode()
+        updateFrameButton()
+
+        appendReport("\n\nFRAME PACING SETTING\n$result")
+
+        Toast.makeText(
+            this,
+            "Display mode: $frameMode",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyFrameMode(): String {
+        return try {
+            val attributes = window.attributes
+
+            if (frameMode == MODE_SYSTEM) {
+                attributes.preferredDisplayModeId = 0
+                window.attributes = attributes
+
+                "MODE: SYSTEM DEFAULT\n" +
+                "Preferred display mode cleared."
+            } else {
+                val display: Display =
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        display ?: windowManager.defaultDisplay
+                    } else {
+                        windowManager.defaultDisplay
+                    }
+
+                val current = display.mode
+                var best = current
+
+                for (candidate in display.supportedModes) {
+                    val sameResolution =
+                        candidate.physicalWidth == current.physicalWidth &&
+                        candidate.physicalHeight == current.physicalHeight
+
+                    if (
+                        sameResolution &&
+                        candidate.refreshRate > best.refreshRate
+                    ) {
+                        best = candidate
+                    }
+                }
+
+                attributes.preferredDisplayModeId = best.modeId
+                window.attributes = attributes
+
+                "MODE: HIGHEST REFRESH RATE\n" +
+                "SELECTED: ${best.refreshRate} Hz\n" +
+                "RESOLUTION: ${best.physicalWidth}x${best.physicalHeight}\n" +
+                "DISPLAY MODE ID: ${best.modeId}"
+            }
+        } catch (e: Exception) {
+            "FRAME MODE ERROR\n${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
+    private fun updateFrameButton() {
+        frameButton.text = if (frameMode == MODE_HIGHEST) {
+            "FRAME PACING: HIGHEST REFRESH RATE"
+        } else {
+            "FRAME PACING: SYSTEM DEFAULT"
+        }
+    }
+
+    private fun buildFrameReport(): String {
+        return "NEXORA FRAME PACING\n" +
+            "==============================\n" +
+            "SETTING: $frameMode\n" +
+            applyFrameMode() +
+            "\n\nSCOPE: NEXORA ACTIVITY DISPLAY\n" +
+            "GAME FPS CONTROL: NOT IMPLEMENTED"
     }
 
     private fun launchMinecraft() {
@@ -188,7 +311,6 @@ class HostedGameActivity : Activity() {
                 "MODE: ANDROID APP LAUNCH\n" +
                 "PROCESS: SEPARATE FROM NEXORA"
             )
-
         } catch (e: Exception) {
             launchedMinecraft = false
 
@@ -208,6 +330,12 @@ class HostedGameActivity : Activity() {
     override fun onResume() {
         super.onResume()
 
+        val result = applyFrameMode()
+
+        if (::frameButton.isInitialized) {
+            updateFrameButton()
+        }
+
         if (launchedMinecraft) {
             launchedMinecraft = false
 
@@ -216,7 +344,8 @@ class HostedGameActivity : Activity() {
             appendReport(
                 "\n\nNEXORA ACTIVITY RESUMED\n" +
                 "Minecraft was launched through Android.\n" +
-                "Minecraft remains a separate application process."
+                "Minecraft remains a separate application process.\n\n" +
+                "DISPLAY MODE REAPPLIED:\n$result"
             )
         }
     }
@@ -246,7 +375,6 @@ class HostedGameActivity : Activity() {
     }
 
     private fun buildHostReport(): String {
-
         val processName = try {
             File("/proc/self/cmdline")
                 .readText()
@@ -281,25 +409,20 @@ class HostedGameActivity : Activity() {
 
         val nativeReport = try {
             System.loadLibrary("nexora_core")
-
             nativeHostBootstrap(
                 stagingDir.absolutePath,
                 processName
             )
-
         } catch (e: UnsatisfiedLinkError) {
             "NATIVE BOOTSTRAP FAILED\n${e.message}"
-
         } catch (e: Exception) {
             "NATIVE BOOTSTRAP ERROR\n${e.message}"
         }
 
         return buildString {
-
             appendLine("NEXORA GAME HOST")
             appendLine("==============================")
             appendLine()
-
             appendLine("PROCESS")
             appendLine(processName)
             appendLine()
@@ -309,9 +432,7 @@ class HostedGameActivity : Activity() {
                     if (minecraftInstalled) "YES" else "NO"
             )
 
-            appendLine(
-                "STAGED LIBRARIES: ${libraries.size}"
-            )
+            appendLine("STAGED LIBRARIES: ${libraries.size}")
 
             appendLine(
                 "MINECRAFT LIBRARY: " +
