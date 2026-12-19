@@ -3,24 +3,36 @@ package dev.nexora.host
 
 import android.app.Activity
 import android.app.AppComponentFactory
+import android.app.Application
 import android.app.Service
 import android.content.Intent
+import android.os.Process
 import android.util.Log
 import java.io.File
+import java.io.FileOutputStream
 
 class NexoraComponentFactory : AppComponentFactory() {
 
     private fun trace(message: String) {
-        Log.i(TAG, message)
+        val pid = Process.myPid()
+        val process = Application.getProcessName()
+
+        val line =
+            "${System.currentTimeMillis()} | PID=$pid | PROCESS=$process | FACTORY | $message\n"
+
+        Log.i(TAG, line.trim())
 
         try {
             val app = NexoraApplication.instance ?: return
             val directory = File(app.filesDir, "nexora")
             directory.mkdirs()
 
-            File(directory, "host_trace.txt").appendText(
-                "${System.currentTimeMillis()} | FACTORY | $message\n"
-            )
+            val file = File(directory, "host_trace.txt")
+
+            FileOutputStream(file, true).use {
+                it.write(line.toByteArray(Charsets.UTF_8))
+                it.fd.sync()
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "Cannot write factory trace", t)
         }
@@ -32,10 +44,11 @@ class NexoraComponentFactory : AppComponentFactory() {
         intent: Intent?
     ): Activity {
         trace("INSTANTIATE REQUEST: $className")
-        trace("FRAMEWORK CLASSLOADER: $cl")
 
         if (className == HOST_ACTIVITY) {
             try {
+                trace("BEFORE GET GAME CLASSLOADER")
+
                 val gameLoader =
                     NexoraApplication.gameClassLoader
                         ?: throw IllegalStateException(
@@ -43,29 +56,43 @@ class NexoraComponentFactory : AppComponentFactory() {
                                 ?: "Game classloader unavailable"
                         )
 
-                trace("GAME CLASSLOADER: $gameLoader")
+                trace("GAME CLASSLOADER READY: $gameLoader")
+                trace("BEFORE LOAD ACTIVITY CLASS")
 
-                val activityClass =
-                    gameLoader.loadClass(className)
+                val activityClass = gameLoader.loadClass(className)
 
                 trace("CLASS LOADED: ${activityClass.name}")
                 trace("CLASS ORIGIN: ${activityClass.classLoader}")
                 trace("SUPERCLASS: ${activityClass.superclass?.name}")
 
-                val instance = activityClass
-                    .getDeclaredConstructor()
-                    .newInstance() as Activity
+                trace("BEFORE GET DECLARED CONSTRUCTOR")
+
+                val constructor = activityClass.getDeclaredConstructor()
+
+                trace("CONSTRUCTOR LOOKUP SUCCESS")
+                trace("BEFORE CONSTRUCTOR INVOCATION")
+
+                val rawInstance = constructor.newInstance()
+
+                trace("AFTER CONSTRUCTOR INVOCATION")
+                trace("INSTANCE TYPE: ${rawInstance.javaClass.name}")
+
+                trace("BEFORE ACTIVITY CAST")
+
+                val instance = rawInstance as Activity
 
                 trace("ACTIVITY INSTANCE CREATED: ${instance.javaClass.name}")
 
                 return instance
+
             } catch (t: Throwable) {
-                trace("ACTIVITY INSTANTIATION FAILED: $t")
+                trace("ACTIVITY INSTANTIATION FAILED: ${Log.getStackTraceString(t)}")
                 Log.e(TAG, "Activity instantiation failed", t)
                 throw t
             }
         }
 
+        trace("DEFAULT ACTIVITY INSTANTIATION: $className")
         return super.instantiateActivity(cl, className, intent)
     }
 
@@ -84,10 +111,15 @@ class NexoraComponentFactory : AppComponentFactory() {
                             ?: "Game classloader unavailable"
                     )
 
-            return gameLoader
+            trace("BEFORE IMPORT SERVICE LOAD")
+
+            val service = gameLoader
                 .loadClass(className)
                 .getDeclaredConstructor()
                 .newInstance() as Service
+
+            trace("IMPORT SERVICE CREATED")
+            return service
         }
 
         return super.instantiateService(cl, className, intent)
