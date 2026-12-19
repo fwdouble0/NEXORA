@@ -18,6 +18,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 
 class HostedGameActivity : Activity() {
 
@@ -29,6 +31,12 @@ class HostedGameActivity : Activity() {
 
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
+
+    private val crashFile: File
+        get() = File(filesDir, "nexora/last_java_crash.txt")
+
+    private val launchFile: File
+        get() = File(filesDir, "nexora/last_launch.txt")
 
     private lateinit var reportView: TextView
     private lateinit var subtitleView: TextView
@@ -43,6 +51,8 @@ class HostedGameActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        installCrashLogger()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -159,8 +169,50 @@ class HostedGameActivity : Activity() {
         reportView.text = completeReport
     }
 
+    private fun installCrashLogger() {
+        val previousHandler =
+            Thread.getDefaultUncaughtExceptionHandler()
+
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+
+            try {
+                crashFile.parentFile?.mkdirs()
+
+                val stackTrace = StringWriter()
+                error.printStackTrace(PrintWriter(stackTrace))
+
+                crashFile.writeText(
+                    buildString {
+                        appendLine("NEXORA JAVA CRASH")
+                        appendLine("==============================")
+                        appendLine("TIME: ${System.currentTimeMillis()}")
+                        appendLine("PROCESS: dev.nexora.host:game")
+                        appendLine("THREAD: ${thread.name}")
+                        appendLine()
+                        appendLine(stackTrace.toString())
+                    }
+                )
+            } catch (_: Throwable) {
+                // Preserve the original crash handler.
+            }
+
+            previousHandler?.uncaughtException(thread, error)
+        }
+    }
+
     private fun launchMinecraft() {
         try {
+            launchFile.parentFile?.mkdirs()
+
+            launchFile.writeText(
+                buildString {
+                    appendLine("NEXORA LAUNCH REQUEST")
+                    appendLine("TIME: ${System.currentTimeMillis()}")
+                    appendLine("TARGET: $HOST_ACTIVITY")
+                    appendLine("PROCESS: dev.nexora.host:game")
+                }
+            )
+
             val intent = Intent().apply {
                 setClassName(
                     packageName,
@@ -208,9 +260,34 @@ class HostedGameActivity : Activity() {
 
             appendReport(
                 "\n\nNEXORA ACTIVITY RESUMED\n" +
-                "Host Activity returned to launcher."
+                "Hosted Minecraft Activity returned control.\n" +
+                "This does not prove game initialization succeeded."
             )
+
+            appendLatestCrash()
         }
+    }
+
+    private fun appendLatestCrash() {
+        if (!crashFile.isFile) {
+            appendReport(
+                "\n\nJAVA CRASH LOG\n" +
+                "No recorded Java uncaught exception."
+            )
+            return
+        }
+
+        val crash = try {
+            crashFile.readText()
+        } catch (e: Exception) {
+            "Could not read crash log: ${e.message}"
+        }
+
+        appendReport(
+            "\n\nLAST JAVA CRASH LOG\n" +
+            "==============================\n" +
+            crash
+        )
     }
 
     private fun appendReport(message: String) {
@@ -321,6 +398,22 @@ class HostedGameActivity : Activity() {
             appendLine("In-process Activity launch: REQUESTED")
             appendLine("Game initialization: NOT VERIFIED")
             appendLine("External Android launch: DISABLED")
+
+            if (launchFile.isFile) {
+                appendLine()
+                appendLine("LAST LAUNCH RECORD")
+                appendLine(launchFile.readText())
+            }
+
+            if (crashFile.isFile) {
+                appendLine()
+                appendLine("LAST JAVA CRASH")
+                appendLine("==============================")
+                appendLine(crashFile.readText())
+            } else {
+                appendLine()
+                appendLine("LAST JAVA CRASH: NONE RECORDED")
+            }
         }
     }
 }
