@@ -1,3 +1,4 @@
+
 package dev.nexora.host
 
 import android.app.Activity
@@ -7,21 +8,28 @@ import android.content.Intent
 import android.util.Log
 
 class NexoraComponentFactory : AppComponentFactory() {
+
     override fun instantiateActivity(
         cl: ClassLoader,
         className: String,
         intent: Intent?
     ): Activity {
+
         if (className == HOST_ACTIVITY) {
             val gameLoader = NexoraApplication.gameClassLoader
                 ?: throw IllegalStateException(
-                    "Minecraft classloader unavailable. Check package code access and APK splits."
+                    NexoraApplication.classLoaderError
+                        ?: "Unknown Minecraft classloader error"
                 )
-            Log.i(TAG, "Instantiating hosted Activity through Minecraft classloader")
-            return gameLoader.loadClass(className)
+
+            Log.i(TAG, "Loading HostedMinecraftActivity")
+
+            return gameLoader
+                .loadClass(className)
                 .getDeclaredConstructor()
                 .newInstance() as Activity
         }
+
         return super.instantiateActivity(cl, className, intent)
     }
 
@@ -30,19 +38,32 @@ class NexoraComponentFactory : AppComponentFactory() {
         className: String,
         intent: Intent?
     ): Service {
+
         if (className == IMPORT_SERVICE) {
             val gameLoader = NexoraApplication.gameClassLoader
-                ?: throw IllegalStateException("Minecraft classloader unavailable for ImportService")
-            return gameLoader.loadClass(className)
+                ?: throw IllegalStateException(
+                    NexoraApplication.classLoaderError
+                        ?: "Unknown Minecraft classloader error"
+                )
+
+            Log.i(TAG, "Loading Minecraft ImportService")
+
+            return gameLoader
+                .loadClass(className)
                 .getDeclaredConstructor()
                 .newInstance() as Service
         }
+
         return super.instantiateService(cl, className, intent)
     }
 
     companion object {
-        private const val TAG = "NEXORA-HOST"
-        private const val HOST_ACTIVITY = "dev.nexora.host.HostedMinecraftActivity"
-        private const val IMPORT_SERVICE = "com.mojang.minecraftpe.ImportService"
+        private const val TAG = "NEXORA-FACTORY"
+
+        private const val HOST_ACTIVITY =
+            "dev.nexora.host.HostedMinecraftActivity"
+
+        private const val IMPORT_SERVICE =
+            "com.mojang.minecraftpe.ImportService"
     }
 }
