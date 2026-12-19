@@ -8,7 +8,15 @@
 #include <dirent.h>
 
 // =====================================================
-// NEXORA STAGE 5A
+// NEXORA STAGE 6B
+// PERSISTENT DEPENDENCY HANDLES
+// =====================================================
+
+static void* gCppSharedHandle = nullptr;
+static void* gHttpClientHandle = nullptr;
+
+// =====================================================
+// STAGE 5A
 // ANDROID RUNTIME LINKER TEST
 // =====================================================
 
@@ -19,18 +27,12 @@ Java_dev_nexora_host_MainActivity_nativeCoreStatus(
         jobject) {
 
     const char* libraries[] = {
-        "liblog.so",
-        "libandroid.so",
-        "libz.so",
-        "libEGL.so",
-        "libGLESv2.so",
-        "libm.so",
-        "libdl.so",
-        "libc.so"
+        "liblog.so", "libandroid.so", "libz.so",
+        "libEGL.so", "libGLESv2.so", "libm.so",
+        "libdl.so", "libc.so"
     };
 
     std::ostringstream report;
-
     report << "NEXORA STAGE 5A\n";
     report << "ANDROID RUNTIME LINKER TEST\n\n";
 
@@ -51,12 +53,9 @@ Java_dev_nexora_host_MainActivity_nativeCoreStatus(
             dlclose(handle);
         } else {
             const char* errorMessage = dlerror();
-
             report << "[LOAD FAILED] " << name;
 
-            if (errorMessage != nullptr) {
-                report << " : " << errorMessage;
-            }
+            if (errorMessage) report << " : " << errorMessage;
 
             report << "\n";
             failed++;
@@ -66,24 +65,19 @@ Java_dev_nexora_host_MainActivity_nativeCoreStatus(
     report << "\nSUMMARY\n";
     report << "Total tested: 8\n";
     report << "Load success: " << success << "\n";
-    report << "Failed: " << failed << "\n\n";
+    report << "Failed: " << failed << "\n";
+    report << (failed == 0
+        ? "\nRUNTIME LINKER TEST: PASSED\n"
+        : "\nRUNTIME LINKER TEST: NEEDS REVIEW\n");
 
-    report << (
-        failed == 0
-        ? "RUNTIME LINKER TEST: PASSED\n"
-        : "RUNTIME LINKER TEST: NEEDS REVIEW\n"
-    );
-
-    report << "\nIMPORTANT:\n";
-    report << "System libraries were opened and closed.\n";
-    report << "No Minecraft library was loaded.\n";
+    report << "\nNo Minecraft library was loaded.\n";
 
     return env->NewStringUTF(report.str().c_str());
 }
 
 
 // =====================================================
-// NEXORA STAGE 5B
+// STAGE 5B
 // STAGED LIBRARY LINKER TEST
 // =====================================================
 
@@ -94,98 +88,67 @@ Java_dev_nexora_host_MainActivity_nativeStage5B(
         jobject,
         jstring libraryPath) {
 
-    if (libraryPath == nullptr) {
-        return env->NewStringUTF(
-            "STAGE 5B FAILED\nInvalid library path."
-        );
+    if (!libraryPath) {
+        return env->NewStringUTF("STAGE 5B FAILED\nInvalid path.");
     }
 
-    const char* pathChars =
+    const char* chars =
         env->GetStringUTFChars(libraryPath, nullptr);
 
-    if (pathChars == nullptr) {
-        return env->NewStringUTF(
-            "STAGE 5B FAILED\nCannot read library path."
-        );
+    if (!chars) {
+        return env->NewStringUTF("STAGE 5B FAILED\nCannot read path.");
     }
 
-    std::string path(pathChars);
-    env->ReleaseStringUTFChars(libraryPath, pathChars);
+    std::string path(chars);
+    env->ReleaseStringUTFChars(libraryPath, chars);
 
     const std::string expected = "/libc++_shared.so";
 
     if (path.size() < expected.size() ||
-        path.compare(
-            path.size() - expected.size(),
-            expected.size(),
-            expected
-        ) != 0) {
-
+        path.compare(path.size() - expected.size(),
+                     expected.size(), expected) != 0) {
         return env->NewStringUTF(
             "STAGE 5B BLOCKED\nUnexpected library target."
         );
     }
 
-    struct stat fileInfo{};
+    struct stat info{};
 
-    if (stat(path.c_str(), &fileInfo) != 0 ||
-        !S_ISREG(fileInfo.st_mode) ||
-        fileInfo.st_size <= 0) {
-
+    if (stat(path.c_str(), &info) != 0 ||
+        !S_ISREG(info.st_mode) || info.st_size <= 0) {
         return env->NewStringUTF(
-            "STAGE 5B FAILED\nStaged library is unavailable."
+            "STAGE 5B FAILED\nLibrary unavailable."
         );
     }
 
     std::ostringstream report;
-
     report << "NEXORA STAGE 5B\n";
     report << "STAGED LIBRARY LINKER TEST\n\n";
     report << "TARGET: libc++_shared.so\n";
-    report << "MODE: RTLD_NOW | RTLD_LOCAL\n";
-    report << "FILE SIZE: " << fileInfo.st_size << " bytes\n\n";
+    report << "FILE SIZE: " << info.st_size << " bytes\n";
 
     dlerror();
 
-    void* handle = dlopen(
-        path.c_str(),
-        RTLD_NOW | RTLD_LOCAL
-    );
+    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
 
-    if (handle == nullptr) {
-        const char* errorMessage = dlerror();
-
-        report << "[LOAD FAILED]\n";
-        report << (
-            errorMessage != nullptr
-            ? errorMessage
-            : "Unknown Android linker error."
-        );
-
-        report << "\n\nSTAGE 5B: NEEDS REVIEW\n";
-
+    if (!handle) {
+        const char* error = dlerror();
+        report << "\n[LOAD FAILED]\n";
+        report << (error ? error : "Unknown linker error.");
         return env->NewStringUTF(report.str().c_str());
     }
 
-    report << "[LOAD SUCCESS]\n";
-    report << "Android linker accepted the request.\n\n";
-
+    report << "\n[LOAD SUCCESS]\n";
     dlclose(handle);
-
     report << "[DLCLOSE CALLED]\n";
-    report << "Handle released.\n\n";
-    report << "STAGE 5B: LINKER TEST PASSED\n";
-
-    report << "\nNOTE:\n";
-    report << "dlclose does not guarantee full unloading.\n";
-    report << "Library constructors may have executed.\n";
+    report << "No Minecraft library was loaded.\n";
 
     return env->NewStringUTF(report.str().c_str());
 }
 
 
 // =====================================================
-// NEXORA STAGE 5E
+// STAGE 5E
 // ANDROID SYSTEM SYMBOL VERIFICATION
 // =====================================================
 
@@ -196,70 +159,25 @@ Java_dev_nexora_host_MainActivity_nativeSystemSymbolCheck(
         jobject,
         jobjectArray symbolArray) {
 
-    if (symbolArray == nullptr) {
-        return env->NewStringUTF(
-            "STAGE 5E FAILED\nSymbol list is null."
-        );
+    if (!symbolArray) {
+        return env->NewStringUTF("STAGE 5E FAILED\nSymbol list is null.");
     }
 
-    jsize symbolCount = env->GetArrayLength(symbolArray);
+    jsize count = env->GetArrayLength(symbolArray);
 
-    if (symbolCount > 100000) {
-        return env->NewStringUTF(
-            "STAGE 5E BLOCKED\nSymbol count exceeds limit."
-        );
+    if (count > 100000) {
+        return env->NewStringUTF("STAGE 5E BLOCKED\nToo many symbols.");
     }
 
     const char* libraries[] = {
-        "libc.so",
-        "libm.so",
-        "libdl.so",
-        "liblog.so",
-        "libandroid.so",
-        "libEGL.so",
-        "libGLESv2.so",
-        "libz.so"
+        "libc.so", "libm.so", "libdl.so", "liblog.so",
+        "libandroid.so", "libEGL.so", "libGLESv2.so", "libz.so"
     };
 
     const int libraryCount = 8;
-
     void* handles[libraryCount] = {};
-    int loadedLibraries = 0;
 
-    std::ostringstream report;
-
-    report << "NEXORA STAGE 5E\n";
-    report << "ANDROID SYSTEM SYMBOL VERIFICATION\n\n";
-    report << "TARGET: libminecraftpe.so\n";
-    report << "MODE: dlsym lookup only\n";
-    report << "SYMBOLS RECEIVED: " << symbolCount << "\n\n";
-
-    report << "OPENING SYSTEM LIBRARIES\n";
-
-    for (int i = 0; i < libraryCount; i++) {
-        dlerror();
-
-        handles[i] = dlopen(
-            libraries[i],
-            RTLD_NOW | RTLD_LOCAL
-        );
-
-        if (handles[i] != nullptr) {
-            report << "[OPENED] " << libraries[i] << "\n";
-            loadedLibraries++;
-        } else {
-            const char* errorMessage = dlerror();
-
-            report << "[OPEN FAILED] " << libraries[i];
-
-            if (errorMessage != nullptr) {
-                report << " : " << errorMessage;
-            }
-
-            report << "\n";
-        }
-    }
-
+    int loaded = 0;
     int available = 0;
     int unavailable = 0;
     int invalid = 0;
@@ -267,32 +185,44 @@ Java_dev_nexora_host_MainActivity_nativeSystemSymbolCheck(
     std::vector<std::string> availableExamples;
     std::vector<std::string> unavailableExamples;
 
-    report << "\nCHECKING SYMBOLS\n";
+    std::ostringstream report;
+    report << "NEXORA STAGE 5E\n";
+    report << "ANDROID SYSTEM SYMBOL VERIFICATION\n\n";
+    report << "SYMBOLS RECEIVED: " << count << "\n\n";
 
-    for (jsize i = 0; i < symbolCount; i++) {
-        jstring item = (jstring) env->GetObjectArrayElement(
-            symbolArray,
-            i
+    for (int i = 0; i < libraryCount; i++) {
+        handles[i] = dlopen(
+            libraries[i],
+            RTLD_NOW | RTLD_LOCAL
         );
 
-        if (item == nullptr) {
+        if (handles[i]) {
+            loaded++;
+            report << "[OPENED] " << libraries[i] << "\n";
+        } else {
+            report << "[OPEN FAILED] " << libraries[i] << "\n";
+        }
+    }
+
+    for (jsize i = 0; i < count; i++) {
+        jstring item = (jstring)env->GetObjectArrayElement(
+            symbolArray, i
+        );
+
+        if (!item) {
             invalid++;
             continue;
         }
 
-        const char* chars = env->GetStringUTFChars(
-            item,
-            nullptr
-        );
+        const char* chars = env->GetStringUTFChars(item, nullptr);
 
-        if (chars == nullptr) {
+        if (!chars) {
             env->DeleteLocalRef(item);
             invalid++;
             continue;
         }
 
         std::string symbol(chars);
-
         env->ReleaseStringUTFChars(item, chars);
         env->DeleteLocalRef(item);
 
@@ -305,20 +235,13 @@ Java_dev_nexora_host_MainActivity_nativeSystemSymbolCheck(
         std::string provider;
 
         for (int j = 0; j < libraryCount; j++) {
-            if (handles[j] == nullptr) {
-                continue;
-            }
+            if (!handles[j]) continue;
 
             dlerror();
+            void* address = dlsym(handles[j], symbol.c_str());
+            const char* error = dlerror();
 
-            void* address = dlsym(
-                handles[j],
-                symbol.c_str()
-            );
-
-            const char* errorMessage = dlerror();
-
-            if (errorMessage == nullptr && address != nullptr) {
+            if (!error && address) {
                 found = true;
                 provider = libraries[j];
                 break;
@@ -327,15 +250,10 @@ Java_dev_nexora_host_MainActivity_nativeSystemSymbolCheck(
 
         if (!found) {
             dlerror();
+            void* address = dlsym(RTLD_DEFAULT, symbol.c_str());
+            const char* error = dlerror();
 
-            void* address = dlsym(
-                RTLD_DEFAULT,
-                symbol.c_str()
-            );
-
-            const char* errorMessage = dlerror();
-
-            if (errorMessage == nullptr && address != nullptr) {
+            if (!error && address) {
                 found = true;
                 provider = "RTLD_DEFAULT";
             }
@@ -359,58 +277,39 @@ Java_dev_nexora_host_MainActivity_nativeSystemSymbolCheck(
     }
 
     for (int i = 0; i < libraryCount; i++) {
-        if (handles[i] != nullptr) {
-            dlclose(handles[i]);
-        }
+        if (handles[i]) dlclose(handles[i]);
     }
 
     report << "\n==============================\n";
     report << "VERIFICATION SUMMARY\n";
     report << "==============================\n";
-
-    report << "System libraries opened: "
-           << loadedLibraries << "/8\n";
-
-    report << "Total symbols checked: "
-           << symbolCount << "\n";
-
+    report << "System libraries opened: " << loaded << "/8\n";
+    report << "Total symbols checked: " << count << "\n";
     report << "Available: " << available << "\n";
     report << "Not verified: " << unavailable << "\n";
     report << "Invalid entries: " << invalid << "\n";
 
-    report << "\n==============================\n";
-    report << "AVAILABLE EXAMPLES\n";
-    report << "==============================\n";
-
+    report << "\nAVAILABLE EXAMPLES\n";
     for (const auto& item : availableExamples) {
         report << "[AVAILABLE] " << item << "\n";
     }
 
-    report << "\n==============================\n";
-    report << "NOT VERIFIED EXAMPLES\n";
-    report << "==============================\n";
-
+    report << "\nNOT VERIFIED EXAMPLES\n";
     for (const auto& item : unavailableExamples) {
         report << "[NOT VERIFIED] " << item << "\n";
     }
 
     report << "\nSTAGE 5E FINISHED\n";
-
-    report << "\nIMPORTANT NOTES:\n";
     report << "Only symbol lookup was performed.\n";
     report << "No Minecraft library was loaded.\n";
-    report << "No Minecraft symbols were modified.\n";
-    report << "RTLD_DEFAULT lookup is limited to the current process scope.\n";
-    report << "Not verified does not prove a symbol is absent from Android.\n";
-    report << "Runtime relocation compatibility is not yet proven.\n";
 
     return env->NewStringUTF(report.str().c_str());
 }
 
 
 // =====================================================
-// NEXORA STAGE 6A
-// RUNTIME DEPENDENCY LOADER
+// STAGE 6B
+// DEPENDENCY PRELOAD TEST
 // =====================================================
 
 extern "C"
@@ -421,29 +320,28 @@ Java_dev_nexora_host_HostedGameActivity_nativeHostBootstrap(
         jstring stagingPath,
         jstring processName) {
 
-    if (stagingPath == nullptr || processName == nullptr) {
+    if (!stagingPath || !processName) {
         return env->NewStringUTF(
-            "STAGE 6A FAILED\nInvalid JNI arguments."
+            "STAGE 6B FAILED\nInvalid JNI arguments."
         );
     }
 
     const char* pathChars =
         env->GetStringUTFChars(stagingPath, nullptr);
 
-    if (pathChars == nullptr) {
+    if (!pathChars) {
         return env->NewStringUTF(
-            "STAGE 6A FAILED\nCannot read staging path."
+            "STAGE 6B FAILED\nCannot read staging path."
         );
     }
 
     const char* processChars =
         env->GetStringUTFChars(processName, nullptr);
 
-    if (processChars == nullptr) {
+    if (!processChars) {
         env->ReleaseStringUTFChars(stagingPath, pathChars);
-
         return env->NewStringUTF(
-            "STAGE 6A FAILED\nCannot read process name."
+            "STAGE 6B FAILED\nCannot read process name."
         );
     }
 
@@ -455,118 +353,127 @@ Java_dev_nexora_host_HostedGameActivity_nativeHostBootstrap(
 
     std::ostringstream report;
 
-    report << "NEXORA STAGE 6A\n";
-    report << "RUNTIME DEPENDENCY LOADER\n\n";
+    report << "NEXORA STAGE 6B\n";
+    report << "DEPENDENCY PRELOAD TEST\n\n";
+    report << "PROCESS: " << process << "\n";
 
     bool gameProcess =
         process.size() >= 5 &&
-        process.compare(
-            process.size() - 5,
-            5,
-            ":game"
-        ) == 0;
+        process.compare(process.size() - 5, 5, ":game") == 0;
 
-    report << "PROCESS: " << process << "\n";
     report << "GAME PROCESS CHECK: "
-           << (gameProcess ? "PASS" : "FAIL")
-           << "\n";
+           << (gameProcess ? "PASS" : "FAIL") << "\n";
 
     if (!gameProcess) {
-        report << "\nLOADER: BLOCKED\n";
-
-        return env->NewStringUTF(
-            report.str().c_str()
-        );
+        report << "\nLOADER BLOCKED\n";
+        return env->NewStringUTF(report.str().c_str());
     }
 
-    std::string libraryPath =
+    const std::string cppPath =
+        path + "/libc++_shared.so";
+
+    const std::string httpPath =
         path + "/libHttpClient.Android.so";
 
-    struct stat fileInfo{};
+    struct stat cppInfo{};
+    struct stat httpInfo{};
 
-    if (stat(libraryPath.c_str(), &fileInfo) != 0 ||
-        !S_ISREG(fileInfo.st_mode) ||
-        fileInfo.st_size <= 0) {
+    bool cppExists =
+        stat(cppPath.c_str(), &cppInfo) == 0 &&
+        S_ISREG(cppInfo.st_mode) &&
+        cppInfo.st_size > 0;
 
-        report << "\nTARGET: libHttpClient.Android.so\n";
-        report << "FILE CHECK: FAILED\n";
-        report << "PATH: " << libraryPath << "\n";
-        report << "\nSTAGE 6A: FAILED\n";
+    bool httpExists =
+        stat(httpPath.c_str(), &httpInfo) == 0 &&
+        S_ISREG(httpInfo.st_mode) &&
+        httpInfo.st_size > 0;
 
-        return env->NewStringUTF(
-            report.str().c_str()
+    report << "\nDEPENDENCY 1: libc++_shared.so\n";
+    report << "FILE CHECK: "
+           << (cppExists ? "PASS" : "FAIL") << "\n";
+
+    if (!cppExists) {
+        report << "\nSTAGE 6B FAILED\n";
+        report << "C++ runtime file is unavailable.\n";
+        return env->NewStringUTF(report.str().c_str());
+    }
+
+    report << "FILE SIZE: " << cppInfo.st_size << " bytes\n";
+
+    if (gCppSharedHandle == nullptr) {
+        dlerror();
+
+        gCppSharedHandle = dlopen(
+            cppPath.c_str(),
+            RTLD_NOW | RTLD_LOCAL
         );
     }
 
-    report << "\nTARGET: libHttpClient.Android.so\n";
-    report << "FILE CHECK: PASS\n";
-    report << "FILE SIZE: "
-           << fileInfo.st_size
-           << " bytes\n";
+    if (gCppSharedHandle == nullptr) {
+        const char* error = dlerror();
 
-    report << "MODE: RTLD_NOW | RTLD_LOCAL\n\n";
+        report << "[PRELOAD FAILED]\n";
+        report << (error ? error : "Unknown linker error.");
+        report << "\n\nSTAGE 6B FAILED\n";
 
-    dlerror();
+        return env->NewStringUTF(report.str().c_str());
+    }
 
-    void* handle = dlopen(
-        libraryPath.c_str(),
-        RTLD_NOW | RTLD_LOCAL
-    );
+    report << "[PRELOAD SUCCESS]\n";
+    report << "C++ runtime handle retained.\n";
 
-    if (handle == nullptr) {
-        const char* errorMessage = dlerror();
+    report << "\nDEPENDENCY 2: libHttpClient.Android.so\n";
+    report << "FILE CHECK: "
+           << (httpExists ? "PASS" : "FAIL") << "\n";
 
-        report << "[LOAD FAILED]\n";
+    if (!httpExists) {
+        report << "\nSTAGE 6B FAILED\n";
+        report << "HTTP client file is unavailable.\n";
 
-        report << (
-            errorMessage != nullptr
-            ? errorMessage
-            : "Unknown Android linker error."
+        return env->NewStringUTF(report.str().c_str());
+    }
+
+    report << "FILE SIZE: " << httpInfo.st_size << " bytes\n";
+
+    if (gHttpClientHandle == nullptr) {
+        dlerror();
+
+        gHttpClientHandle = dlopen(
+            httpPath.c_str(),
+            RTLD_NOW | RTLD_LOCAL
         );
+    }
 
-        report << "\n\nSTAGE 6A: FAILED\n";
+    if (gHttpClientHandle == nullptr) {
+        const char* error = dlerror();
 
-        report << "\nDIAGNOSTIC:\n";
-        report << "The Android linker rejected the request.\n";
+        report << "[HTTP LOAD FAILED]\n";
+        report << (error ? error : "Unknown linker error.");
+
+        report << "\n\nSTAGE 6B: FAILED\n";
+        report << "C++ runtime remains loaded.\n";
         report << "Minecraft core was not loaded.\n";
 
-        return env->NewStringUTF(
-            report.str().c_str()
-        );
+        return env->NewStringUTF(report.str().c_str());
     }
 
-    report << "[LOAD SUCCESS]\n";
-    report << "Android linker accepted the library.\n";
+    report << "[HTTP LOAD SUCCESS]\n";
+    report << "HTTP client handle retained.\n";
 
-    dlerror();
-
-    int closeResult = dlclose(handle);
-
-    if (closeResult == 0) {
-        report << "[DLCLOSE CALLED]\n";
-        report << "Handle released successfully.\n";
-    } else {
-        const char* closeError = dlerror();
-
-        report << "[DLCLOSE WARNING]\n";
-
-        report << (
-            closeError != nullptr
-            ? closeError
-            : "Unknown dlclose error."
-        );
-    }
+    report << "\n==============================\n";
+    report << "STAGE 6B SUMMARY\n";
+    report << "==============================\n";
+    report << "C++ runtime: LOADED\n";
+    report << "HTTP client: LOADED\n";
+    report << "Dependency handles: RETAINED\n";
+    report << "\nSTAGE 6B: PASS\n";
 
     report << "\nSAFETY NOTES\n";
     report << "Minecraft core was not loaded.\n";
     report << "No game memory was modified.\n";
     report << "No EGL hooks were installed.\n";
-    report << "Library constructors may have executed.\n";
-    report << "dlclose does not guarantee full unloading.\n";
+    report << "Native library constructors may have executed.\n";
+    report << "Handles are intentionally retained in this process.\n";
 
-    report << "\nSTAGE 6A: PASS\n";
-
-    return env->NewStringUTF(
-        report.str().c_str()
-    );
+    return env->NewStringUTF(report.str().c_str());
 }
