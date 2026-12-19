@@ -5,15 +5,12 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.io.RandomAccessFile
+import java.lang.reflect.InvocationTargetException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
- * Loads the installed game's staged native libraries before its Activity
- * is instantiated. Dependency planning follows MagicLoader's GameLibraries
- * ordering, without importing MagicLoader's proprietary replacement binaries.
- */
 object MinecraftLibraryLoader {
+
     private const val TAG = "NEXORA-LIBS"
     private const val MAIN = "libminecraftpe.so"
     private const val JAVA_LAYER_ONLY = "libconscrypt_jni.so"
@@ -29,7 +26,9 @@ object MinecraftLibraryLoader {
 
     @Synchronized
     fun load(context: Context): String {
-        if (loaded) return "MINECRAFT LIBRARIES: ALREADY LOADED"
+        if (loaded) {
+            return "MINECRAFT LIBRARIES: ALREADY LOADED"
+        }
 
         val directory = File(
             context.filesDir,
@@ -41,7 +40,11 @@ object MinecraftLibraryLoader {
         }
 
         val files = directory.listFiles()
-            ?.filter { it.isFile && it.extension == "so" && it.length() > 0L }
+            ?.filter {
+                it.isFile &&
+                it.extension == "so" &&
+                it.length() > 0L
+            }
             ?: emptyList()
 
         val byName = files.associateBy { it.name }
@@ -50,26 +53,31 @@ object MinecraftLibraryLoader {
             "Missing staged $MAIN"
         }
 
-        // Read the staged ELF dependency graph.
         val needs = byName.mapValues { (_, file) ->
-            readElfNeeded(file).filter { byName.containsKey(it) }
+            readElfNeeded(file).filter {
+                byName.containsKey(it)
+            }
         }
 
         fun closure(root: String): Set<String> {
             val result = LinkedHashSet<String>()
             val queue = ArrayDeque<String>()
+
             queue.add(root)
 
             while (queue.isNotEmpty()) {
                 val name = queue.removeFirst()
+
                 if (!result.add(name)) continue
-                needs[name].orEmpty().forEach { queue.add(it) }
+
+                needs[name].orEmpty().forEach {
+                    queue.add(it)
+                }
             }
+
             return result
         }
 
-        // Match MagicLoader's selection strategy:
-        // main dependency closure, then remaining independent library closures.
         val selected = LinkedHashSet<String>()
         selected.addAll(closure(MAIN))
 
@@ -90,18 +98,25 @@ object MinecraftLibraryLoader {
             val ai = loadFirst.indexOf(a).let {
                 if (it < 0) Int.MAX_VALUE else it
             }
+
             val bi = loadFirst.indexOf(b).let {
                 if (it < 0) Int.MAX_VALUE else it
             }
 
-            if (ai != bi) ai.compareTo(bi) else a.compareTo(b)
+            if (ai != bi) {
+                ai.compareTo(bi)
+            } else {
+                a.compareTo(b)
+            }
         }
 
         val visited = HashSet<String>()
         val order = ArrayList<String>()
 
         fun visit(name: String) {
-            if (name !in selected || !visited.add(name)) return
+            if (name !in selected || !visited.add(name)) {
+                return
+            }
 
             needs[name].orEmpty()
                 .filter { it in selected }
@@ -117,18 +132,49 @@ object MinecraftLibraryLoader {
 
         visit(MAIN)
 
-        // Load in-process and retain the libraries for the game process lifetime.
-        val loadedNames = ArrayList<String>()
+        require(order.lastOrNull() == MAIN) {
+            "Minecraft core is not last in dependency order"
+        }
 
-        for (name in order) {
+        val paths = order.map { name ->
             val file = byName[name]
                 ?: error("Dependency file disappeared: $name")
 
-            Log.i(TAG, "Loading ${file.name}")
-            System.load(file.absolutePath)
-            loadedNames += name
-            Log.i(TAG, "Loaded ${file.name}")
+            file.absolutePath
+        }.toTypedArray()
+
+        /*
+         * IMPORTANT:
+         * Do not call System.load() here.
+         * Delegate it to the bridge loaded by gameClassLoader.
+         */
+        val gameLoader =
+            NexoraApplication.gameClassLoader
+                ?: error(
+                    NexoraApplication.classLoaderError
+                        ?: "Minecraft classloader unavailable"
+                )
+
+        val bridgeClass = gameLoader.loadClass(
+            NexoraApplication.NATIVE_BRIDGE
+        )
+
+        require(bridgeClass.classLoader === gameLoader) {
+            "Native bridge belongs to the wrong classloader"
         }
+
+        val loadMethod = bridgeClass.getMethod(
+            "load",
+            Array<String>::class.java
+        )
+
+        try {
+            loadMethod.invoke(null, paths)
+        } catch (e: InvocationTargetException) {
+            throw e.targetException
+        }
+
+        val loadedNames = order.toList()
 
         require(MAIN in loadedNames) {
             "Minecraft core was not loaded"
@@ -136,20 +182,29 @@ object MinecraftLibraryLoader {
 
         loaded = true
 
+        loadedNames.forEach {
+            Log.i(TAG, "Loaded through game classloader: $it")
+        }
+
         return buildString {
             appendLine("NEXORA PRE-BOOT LIBRARY LOAD")
             appendLine("STAGED LIBRARIES: ${files.size}")
             appendLine("LOAD ORDER COUNT: ${loadedNames.size}")
             appendLine("MINECRAFT CORE: LOADED")
+            appendLine("LOAD CLASSLOADER: GAME CLASSLOADER")
             appendLine()
             appendLine("LOAD ORDER:")
+
             loadedNames.forEachIndexed { index, name ->
                 appendLine("${index + 1}. $name")
             }
+
             if (skipped.isNotEmpty()) {
                 appendLine()
                 appendLine("SKIPPED:")
-                skipped.forEach { appendLine(it) }
+                skipped.forEach {
+                    appendLine(it)
+                }
             }
         }
     }
@@ -167,7 +222,9 @@ object MinecraftLibraryLoader {
 
     private fun readElfNeeded(file: File): List<String> {
         RandomAccessFile(file, "r").use { raf ->
+
             val ident = ByteArray(16)
+
             raf.seek(0)
             raf.readFully(ident)
 
@@ -188,7 +245,8 @@ object MinecraftLibraryLoader {
             }
 
             val header = readAt(raf, 0, 64)
-            val h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            val h = ByteBuffer.wrap(header)
+                .order(ByteOrder.LITTLE_ENDIAN)
 
             val programOffset = h.getLong(32)
             val entrySize = h.getShort(54).toInt() and 0xffff
@@ -208,7 +266,9 @@ object MinecraftLibraryLoader {
                     entrySize
                 )
 
-                val p = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                val p = ByteBuffer.wrap(bytes)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+
                 val type = p.getInt(0)
                 val offset = p.getLong(8)
                 val vaddr = p.getLong(16)
@@ -216,17 +276,25 @@ object MinecraftLibraryLoader {
                 val memorySize = p.getLong(40)
 
                 if (type == 1) {
-                    loads += LoadSegment(offset, vaddr, memorySize)
+                    loads += LoadSegment(
+                        offset,
+                        vaddr,
+                        memorySize
+                    )
                 }
 
                 if (type == 2) {
-                    dynamic = DynamicSegment(offset, fileSize)
+                    dynamic = DynamicSegment(
+                        offset,
+                        fileSize
+                    )
                 }
             }
 
             val dyn = dynamic ?: return emptyList()
             val neededOffsets = ArrayList<Long>()
             var stringTableAddress = -1L
+
             var position = dyn.offset
             val end = dyn.offset + dyn.fileSize
 
@@ -245,14 +313,19 @@ object MinecraftLibraryLoader {
                 position += 16
             }
 
-            if (neededOffsets.isEmpty() || stringTableAddress < 0L) {
+            if (
+                neededOffsets.isEmpty() ||
+                stringTableAddress < 0L
+            ) {
                 return emptyList()
             }
 
             val stringSegment = loads.firstOrNull {
                 stringTableAddress >= it.virtualAddress &&
                 stringTableAddress < it.virtualAddress + it.memorySize
-            } ?: error("ELF string table not mapped in ${file.name}")
+            } ?: error(
+                "ELF string table not mapped in ${file.name}"
+            )
 
             val stringTableOffset =
                 stringSegment.offset +
@@ -269,6 +342,7 @@ object MinecraftLibraryLoader {
         offset: Long,
         length: Int
     ): ByteArray {
+
         require(
             offset >= 0L &&
             length >= 0 &&
@@ -278,8 +352,10 @@ object MinecraftLibraryLoader {
         }
 
         val bytes = ByteArray(length)
+
         raf.seek(offset)
         raf.readFully(bytes)
+
         return bytes
     }
 
@@ -287,12 +363,16 @@ object MinecraftLibraryLoader {
         raf: RandomAccessFile,
         offset: Long
     ): String {
+
         raf.seek(offset)
+
         val bytes = ArrayList<Byte>()
 
         while (bytes.size < 512) {
             val value = raf.read()
+
             if (value <= 0) break
+
             bytes += value.toByte()
         }
 
