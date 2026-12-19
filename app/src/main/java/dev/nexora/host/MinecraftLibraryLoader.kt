@@ -1,3 +1,4 @@
+
 package dev.nexora.host
 
 import android.content.Context
@@ -85,9 +86,7 @@ object MinecraftLibraryLoader {
         val skipped = ArrayList<String>()
 
         for (name in byName.keys.sorted()) {
-            if (name in selected) {
-                continue
-            }
+            if (name in selected) continue
 
             if (name == JAVA_LAYER_ONLY) {
                 skipped += "$name (Java-layer library)"
@@ -106,20 +105,15 @@ object MinecraftLibraryLoader {
                 if (it < 0) Int.MAX_VALUE else it
             }
 
-            if (ai != bi) {
-                ai.compareTo(bi)
-            } else {
-                a.compareTo(b)
-            }
+            if (ai != bi) ai.compareTo(bi)
+            else a.compareTo(b)
         }
 
         val visited = HashSet<String>()
         val order = ArrayList<String>()
 
         fun visit(name: String) {
-            if (name !in selected || !visited.add(name)) {
-                return
-            }
+            if (name !in selected || !visited.add(name)) return
 
             needs[name].orEmpty()
                 .filter { it in selected }
@@ -138,10 +132,6 @@ object MinecraftLibraryLoader {
 
         require(order.isNotEmpty()) {
             "Native load order is empty"
-        }
-
-        require(order.lastOrNull() == MAIN) {
-            "Minecraft core is not at the end of the dependency load order"
         }
 
         val paths = order.map { name ->
@@ -167,21 +157,21 @@ object MinecraftLibraryLoader {
 
         val loadMethod = bridgeClass.getMethod(
             "load",
-            Array<String>::class.java
+            Array<String>::class.java,
+            String::class.java
         )
 
-        Log.i(
-            TAG,
-            "Invoking native loader through NexoraGameClassLoader"
-        )
+        val tracePath = File(
+            context.filesDir,
+            "nexora/host_trace.txt"
+        ).absolutePath
+
+        Log.i(TAG, "Invoking native loader through game classloader")
 
         try {
-            loadMethod.invoke(null, paths)
+            loadMethod.invoke(null, paths, tracePath)
         } catch (e: InvocationTargetException) {
-            throw (
-                e.targetException
-                    ?: e
-                )
+            throw (e.targetException ?: e)
         }
 
         loaded = true
@@ -203,9 +193,7 @@ object MinecraftLibraryLoader {
                 appendLine()
                 appendLine("SKIPPED:")
 
-                skipped.forEach {
-                    appendLine(it)
-                }
+                skipped.forEach { appendLine(it) }
             }
         }
     }
@@ -225,7 +213,6 @@ object MinecraftLibraryLoader {
         RandomAccessFile(file, "r").use { raf ->
 
             val ident = ByteArray(16)
-
             raf.seek(0)
             raf.readFully(ident)
 
@@ -245,13 +232,13 @@ object MinecraftLibraryLoader {
                 "${file.name} is not ELF64 little-endian"
             }
 
-            val header = readAt(raf, 0, 64)
-            val h = ByteBuffer.wrap(header)
-                .order(ByteOrder.LITTLE_ENDIAN)
+            val header = ByteBuffer.wrap(
+                readAt(raf, 0, 64)
+            ).order(ByteOrder.LITTLE_ENDIAN)
 
-            val programOffset = h.getLong(32)
-            val entrySize = h.getShort(54).toInt() and 0xffff
-            val entryCount = h.getShort(56).toInt() and 0xffff
+            val programOffset = header.getLong(32)
+            val entrySize = header.getShort(54).toInt() and 0xffff
+            val entryCount = header.getShort(56).toInt() and 0xffff
 
             require(entrySize >= 56 && entryCount in 1..4096) {
                 "Invalid ELF program headers: ${file.name}"
@@ -277,18 +264,11 @@ object MinecraftLibraryLoader {
                 val memorySize = p.getLong(40)
 
                 if (type == 1) {
-                    loads += LoadSegment(
-                        offset,
-                        vaddr,
-                        memorySize
-                    )
+                    loads += LoadSegment(offset, vaddr, memorySize)
                 }
 
                 if (type == 2) {
-                    dynamic = DynamicSegment(
-                        offset,
-                        fileSize
-                    )
+                    dynamic = DynamicSegment(offset, fileSize)
                 }
             }
 
@@ -307,45 +287,28 @@ object MinecraftLibraryLoader {
                 val tag = entry.getLong(0)
                 val value = entry.getLong(8)
 
-                if (tag == 0L) {
-                    break
-                }
-
-                if (tag == 1L) {
-                    neededOffsets += value
-                }
-
-                if (tag == 5L) {
-                    stringTableAddress = value
-                }
+                if (tag == 0L) break
+                if (tag == 1L) neededOffsets += value
+                if (tag == 5L) stringTableAddress = value
 
                 position += 16
             }
 
-            if (
-                neededOffsets.isEmpty() ||
-                stringTableAddress < 0L
-            ) {
+            if (neededOffsets.isEmpty() || stringTableAddress < 0L) {
                 return emptyList()
             }
 
             val stringSegment = loads.firstOrNull {
                 stringTableAddress >= it.virtualAddress &&
-                    stringTableAddress <
-                    it.virtualAddress + it.memorySize
-            } ?: error(
-                "ELF string table not mapped in ${file.name}"
-            )
+                    stringTableAddress < it.virtualAddress + it.memorySize
+            } ?: error("ELF string table not mapped in ${file.name}")
 
             val stringTableOffset =
                 stringSegment.offset +
                     (stringTableAddress - stringSegment.virtualAddress)
 
             return neededOffsets.map {
-                readCString(
-                    raf,
-                    stringTableOffset + it
-                )
+                readCString(raf, stringTableOffset + it)
             }
         }
     }
@@ -364,10 +327,8 @@ object MinecraftLibraryLoader {
         }
 
         val bytes = ByteArray(length)
-
         raf.seek(offset)
         raf.readFully(bytes)
-
         return bytes
     }
 
@@ -385,11 +346,7 @@ object MinecraftLibraryLoader {
 
         while (bytes.size < 512) {
             val value = raf.read()
-
-            if (value <= 0) {
-                break
-            }
-
+            if (value <= 0) break
             bytes += value.toByte()
         }
 
