@@ -1,0 +1,301 @@
+
+package dev.nexora.host
+
+import android.content.Context
+import android.util.Log
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * Loads the installed game's staged native libraries before its Activity
+ * is instantiated. Dependency planning follows MagicLoader's GameLibraries
+ * ordering, without importing MagicLoader's proprietary replacement binaries.
+ */
+object MinecraftLibraryLoader {
+    private const val TAG = "NEXORA-LIBS"
+    private const val MAIN = "libminecraftpe.so"
+    private const val JAVA_LAYER_ONLY = "libconscrypt_jni.so"
+
+    private val loadFirst = listOf(
+        "libc++_shared.so",
+        "libMallocRedirect.so",
+        "libpairipcore.so"
+    )
+
+    @Volatile
+    private var loaded = false
+
+    @Synchronized
+    fun load(context: Context): String {
+        if (loaded) return "MINECRAFT LIBRARIES: ALREADY LOADED"
+
+        val directory = File(
+            context.filesDir,
+            "nexora/staging/arm64-v8a"
+        )
+
+        require(directory.isDirectory) {
+            "Staging directory missing: ${directory.absolutePath}"
+        }
+
+        val files = directory.listFiles()
+            ?.filter { it.isFile && it.extension == "so" && it.length() > 0L }
+            ?: emptyList()
+
+        val byName = files.associateBy { it.name }
+
+        require(MAIN in byName) {
+            "Missing staged $MAIN"
+        }
+
+        // Read the staged ELF dependency graph.
+        val needs = byName.mapValues { (_, file) ->
+            readElfNeeded(file).filter { byName.containsKey(it) }
+        }
+
+        fun closure(root: String): Set<String> {
+            val result = LinkedHashSet<String>()
+            val queue = ArrayDeque<String>()
+            queue.add(root)
+
+            while (queue.isNotEmpty()) {
+                val name = queue.removeFirst()
+                if (!result.add(name)) continue
+                needs[name].orEmpty().forEach { queue.add(it) }
+            }
+            return result
+        }
+
+        // Match MagicLoader's selection strategy:
+        // main dependency closure, then remaining independent library closures.
+        val selected = LinkedHashSet<String>()
+        selected.addAll(closure(MAIN))
+
+        val skipped = ArrayList<String>()
+
+        for (name in byName.keys.sorted()) {
+            if (name in selected) continue
+
+            if (name == JAVA_LAYER_ONLY) {
+                skipped += "$name (Java-layer library)"
+                continue
+            }
+
+            selected.addAll(closure(name))
+        }
+
+        val comparator = Comparator<String> { a, b ->
+            val ai = loadFirst.indexOf(a).let {
+                if (it < 0) Int.MAX_VALUE else it
+            }
+            val bi = loadFirst.indexOf(b).let {
+                if (it < 0) Int.MAX_VALUE else it
+            }
+
+            if (ai != bi) ai.compareTo(bi) else a.compareTo(b)
+        }
+
+        val visited = HashSet<String>()
+        val order = ArrayList<String>()
+
+        fun visit(name: String) {
+            if (name !in selected || !visited.add(name)) return
+
+            needs[name].orEmpty()
+                .filter { it in selected }
+                .sortedWith(comparator)
+                .forEach { visit(it) }
+
+            order += name
+        }
+
+        selected.filter { it != MAIN }
+            .sortedWith(comparator)
+            .forEach { visit(it) }
+
+        visit(MAIN)
+
+        // Load in-process and retain the libraries for the game process lifetime.
+        val loadedNames = ArrayList<String>()
+
+        for (name in order) {
+            val file = byName[name]
+                ?: error("Dependency file disappeared: $name")
+
+            Log.i(TAG, "Loading ${file.name}")
+            System.load(file.absolutePath)
+            loadedNames += name
+            Log.i(TAG, "Loaded ${file.name}")
+        }
+
+        require(MAIN in loadedNames) {
+            "Minecraft core was not loaded"
+        }
+
+        loaded = true
+
+        return buildString {
+            appendLine("NEXORA PRE-BOOT LIBRARY LOAD")
+            appendLine("STAGED LIBRARIES: ${files.size}")
+            appendLine("LOAD ORDER COUNT: ${loadedNames.size}")
+            appendLine("MINECRAFT CORE: LOADED")
+            appendLine()
+            appendLine("LOAD ORDER:")
+            loadedNames.forEachIndexed { index, name ->
+                appendLine("${index + 1}. $name")
+            }
+            if (skipped.isNotEmpty()) {
+                appendLine()
+                appendLine("SKIPPED:")
+                skipped.forEach { appendLine(it) }
+            }
+        }
+    }
+
+    private data class LoadSegment(
+        val offset: Long,
+        val virtualAddress: Long,
+        val memorySize: Long
+    )
+
+    private data class DynamicSegment(
+        val offset: Long,
+        val fileSize: Long
+    )
+
+    private fun readElfNeeded(file: File): List<String> {
+        RandomAccessFile(file, "r").use { raf ->
+            val ident = ByteArray(16)
+            raf.seek(0)
+            raf.readFully(ident)
+
+            require(
+                ident[0] == 0x7f.toByte() &&
+                ident[1] == 'E'.code.toByte() &&
+                ident[2] == 'L'.code.toByte() &&
+                ident[3] == 'F'.code.toByte()
+            ) {
+                "${file.name} is not ELF"
+            }
+
+            require(
+                ident[4].toInt() == 2 &&
+                ident[5].toInt() == 1
+            ) {
+                "${file.name} is not ELF64 little-endian"
+            }
+
+            val header = readAt(raf, 0, 64)
+            val h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+
+            val programOffset = h.getLong(32)
+            val entrySize = h.getShort(54).toInt() and 0xffff
+            val entryCount = h.getShort(56).toInt() and 0xffff
+
+            require(entrySize >= 56 && entryCount in 1..4096) {
+                "Invalid ELF program headers: ${file.name}"
+            }
+
+            val loads = ArrayList<LoadSegment>()
+            var dynamic: DynamicSegment? = null
+
+            for (i in 0 until entryCount) {
+                val bytes = readAt(
+                    raf,
+                    programOffset + i.toLong() * entrySize,
+                    entrySize
+                )
+
+                val p = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                val type = p.getInt(0)
+                val offset = p.getLong(8)
+                val vaddr = p.getLong(16)
+                val fileSize = p.getLong(32)
+                val memorySize = p.getLong(40)
+
+                if (type == 1) {
+                    loads += LoadSegment(offset, vaddr, memorySize)
+                }
+
+                if (type == 2) {
+                    dynamic = DynamicSegment(offset, fileSize)
+                }
+            }
+
+            val dyn = dynamic ?: return emptyList()
+            val neededOffsets = ArrayList<Long>()
+            var stringTableAddress = -1L
+            var position = dyn.offset
+            val end = dyn.offset + dyn.fileSize
+
+            while (position + 16 <= end) {
+                val entry = ByteBuffer.wrap(
+                    readAt(raf, position, 16)
+                ).order(ByteOrder.LITTLE_ENDIAN)
+
+                val tag = entry.getLong(0)
+                val value = entry.getLong(8)
+
+                if (tag == 0L) break
+                if (tag == 1L) neededOffsets += value
+                if (tag == 5L) stringTableAddress = value
+
+                position += 16
+            }
+
+            if (neededOffsets.isEmpty() || stringTableAddress < 0L) {
+                return emptyList()
+            }
+
+            val stringSegment = loads.firstOrNull {
+                stringTableAddress >= it.virtualAddress &&
+                stringTableAddress < it.virtualAddress + it.memorySize
+            } ?: error("ELF string table not mapped in ${file.name}")
+
+            val stringTableOffset =
+                stringSegment.offset +
+                (stringTableAddress - stringSegment.virtualAddress)
+
+            return neededOffsets.map {
+                readCString(raf, stringTableOffset + it)
+            }
+        }
+    }
+
+    private fun readAt(
+        raf: RandomAccessFile,
+        offset: Long,
+        length: Int
+    ): ByteArray {
+        require(
+            offset >= 0L &&
+            length >= 0 &&
+            offset + length <= raf.length()
+        ) {
+            "ELF read out of bounds"
+        }
+
+        val bytes = ByteArray(length)
+        raf.seek(offset)
+        raf.readFully(bytes)
+        return bytes
+    }
+
+    private fun readCString(
+        raf: RandomAccessFile,
+        offset: Long
+    ): String {
+        raf.seek(offset)
+        val bytes = ArrayList<Byte>()
+
+        while (bytes.size < 512) {
+            val value = raf.read()
+            if (value <= 0) break
+            bytes += value.toByte()
+        }
+
+        return bytes.toByteArray().toString(Charsets.UTF_8)
+    }
+}
