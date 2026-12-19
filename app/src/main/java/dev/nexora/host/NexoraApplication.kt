@@ -2,7 +2,7 @@
 package dev.nexora.host
 
 import android.app.Application
-import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Log
 import dalvik.system.DexClassLoader
 import java.io.File
@@ -16,22 +16,38 @@ class NexoraApplication : Application() {
         instance = this
 
         try {
-            val gameContext = createPackageContext(
+            // Read Minecraft APK information without creating
+            // a foreign package context.
+            val gameInfo = packageManager.getApplicationInfo(
                 MC_PACKAGE,
-                Context.CONTEXT_INCLUDE_CODE
+                PackageManager.GET_META_DATA
             )
 
-            val gameInfo = gameContext.applicationInfo
             val ownInfo = applicationInfo
 
             val dexPaths = ArrayList<String>()
+
             dexPaths += ownInfo.sourceDir
-            ownInfo.splitSourceDirs?.let { dexPaths.addAll(it) }
+            ownInfo.splitSourceDirs?.let {
+                dexPaths.addAll(it)
+            }
+
             dexPaths += gameInfo.sourceDir
-            gameInfo.splitSourceDirs?.let { dexPaths.addAll(it) }
+            gameInfo.splitSourceDirs?.let {
+                dexPaths.addAll(it)
+            }
+
+            dexPaths.distinct().forEach { path ->
+                require(File(path).isFile) {
+                    "APK file unavailable: $path"
+                }
+            }
 
             val nativePaths = listOfNotNull(
-                File(filesDir, "nexora/staging/arm64-v8a").absolutePath,
+                File(
+                    filesDir,
+                    "nexora/staging/arm64-v8a"
+                ).absolutePath,
                 ownInfo.nativeLibraryDir,
                 gameInfo.nativeLibraryDir
             ).distinct().joinToString(File.pathSeparator)
@@ -39,37 +55,38 @@ class NexoraApplication : Application() {
             val optimized = File(
                 codeCacheDir,
                 "nexora-game-dex"
-            ).apply { mkdirs() }
-
-            require(dexPaths.isNotEmpty()) {
-                "No APK dex paths found"
+            ).apply {
+                mkdirs()
             }
 
-            dexPaths.forEach {
-                require(File(it).exists()) {
-                    "APK path does not exist: $it"
-                }
+            require(optimized.isDirectory) {
+                "Cannot create optimized DEX directory"
             }
 
-            gameClassLoader = NexoraGameClassLoader(
+            val loader = NexoraGameClassLoader(
                 dexPaths.distinct().joinToString(File.pathSeparator),
                 optimized.absolutePath,
                 nativePaths,
                 classLoader!!
             )
 
-            classLoaderError = null
+            gameClassLoader = loader
 
             Log.i(TAG, "NEXORA classloader created")
             Log.i(TAG, "DEX paths: ${dexPaths.size}")
             Log.i(TAG, "Native paths: $nativePaths")
 
-            // Verify the installed Minecraft Activity can be resolved.
-            val gameActivity = gameClassLoader!!.loadClass(
+            // Verify Minecraft Activity class resolution.
+            val gameActivity = loader.loadClass(
                 "com.mojang.minecraftpe.MainActivity"
             )
 
-            Log.i(TAG, "Minecraft MainActivity found: ${gameActivity.name}")
+            Log.i(
+                TAG,
+                "Minecraft MainActivity found: ${gameActivity.name}"
+            )
+
+            classLoaderError = null
 
         } catch (t: Throwable) {
             gameClassLoader = null
@@ -79,7 +96,11 @@ class NexoraApplication : Application() {
 
             classLoaderError = writer.toString()
 
-            Log.e(TAG, "Minecraft classloader initialization failed", t)
+            Log.e(
+                TAG,
+                "Minecraft classloader initialization failed",
+                t
+            )
         }
     }
 
@@ -118,6 +139,7 @@ class NexoraGameClassLoader(
         name: String,
         resolve: Boolean
     ): Class<*> {
+
         synchronized(this) {
             var loaded = findLoadedClass(name)
 
