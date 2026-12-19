@@ -21,6 +21,11 @@ class HostedGameActivity : Activity() {
     private val stagingDir: File
         get() = File(filesDir, "nexora/staging/arm64-v8a")
 
+    private external fun nativeHostBootstrap(
+        stagingPath: String,
+        processName: String
+    ): String
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -40,7 +45,7 @@ class HostedGameActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "DEDICATED GAME PROCESS"
+            text = "NATIVE BOOTSTRAP V1"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             gravity = Gravity.CENTER
@@ -48,7 +53,7 @@ class HostedGameActivity : Activity() {
         }
 
         val report = TextView(this).apply {
-            textSize = 14f
+            textSize = 13f
             setTextColor(Color.rgb(220, 225, 235))
             gravity = Gravity.CENTER
             setLineSpacing(6f, 1f)
@@ -70,6 +75,14 @@ class HostedGameActivity : Activity() {
     }
 
     private fun buildHostReport(): String {
+        val processName = try {
+            File("/proc/self/cmdline")
+                .readText()
+                .substringBefore('\u0000')
+        } catch (_: Exception) {
+            "Unavailable"
+        }
+
         val minecraftInstalled = try {
             @Suppress("DEPRECATION")
             packageManager.getApplicationInfo(MC_PACKAGE, 0)
@@ -91,39 +104,43 @@ class HostedGameActivity : Activity() {
             "libminecraftpe.so"
         )
 
-        val processName = try {
-            val path = File("/proc/self/cmdline")
-            path.readText().substringBefore('\u0000')
-        } catch (_: Exception) {
-            "Unavailable"
+        val nativeReport = try {
+            System.loadLibrary("nexora_core")
+
+            nativeHostBootstrap(
+                stagingDir.absolutePath,
+                processName
+            )
+        } catch (e: UnsatisfiedLinkError) {
+            "NATIVE BOOTSTRAP FAILED\n${e.message}"
+        } catch (e: Exception) {
+            "NATIVE BOOTSTRAP ERROR\n${e.message}"
         }
 
         return buildString {
             appendLine("PROCESS")
             appendLine(processName)
             appendLine()
+
             appendLine(
                 "GAME INSTALLED: " +
                     if (minecraftInstalled) "YES" else "NO"
             )
-            appendLine(
-                "STAGED LIBRARIES: ${libraries.size}"
-            )
+
+            appendLine("STAGED LIBRARIES: ${libraries.size}")
+
             appendLine(
                 "MINECRAFT LIBRARY: " +
                     if (minecraftLibrary.isFile) "FOUND" else "MISSING"
             )
+
             appendLine()
-            appendLine("HOST FOUNDATION")
-            appendLine(
-                if (processName.endsWith(":game"))
-                    "SEPARATE PROCESS: ACTIVE"
-                else
-                    "SEPARATE PROCESS: NOT VERIFIED"
-            )
+            appendLine("NATIVE BOOTSTRAP")
+            appendLine(nativeReport)
+
             appendLine()
-            appendLine("NATIVE GAME HOSTING: NOT IMPLEMENTED")
-            appendLine("Minecraft library has not been loaded.")
+            appendLine("MINECRAFT STATUS")
+            appendLine("Minecraft library has NOT been loaded.")
         }
     }
 }
