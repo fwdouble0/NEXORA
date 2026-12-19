@@ -6,12 +6,13 @@ import android.content.Context
 import android.util.Log
 import dalvik.system.DexClassLoader
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 
 class NexoraApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-
         instance = this
 
         try {
@@ -24,22 +25,13 @@ class NexoraApplication : Application() {
             val ownInfo = applicationInfo
 
             val dexPaths = ArrayList<String>()
-
             dexPaths += ownInfo.sourceDir
-            ownInfo.splitSourceDirs?.let {
-                dexPaths.addAll(it)
-            }
-
+            ownInfo.splitSourceDirs?.let { dexPaths.addAll(it) }
             dexPaths += gameInfo.sourceDir
-            gameInfo.splitSourceDirs?.let {
-                dexPaths.addAll(it)
-            }
+            gameInfo.splitSourceDirs?.let { dexPaths.addAll(it) }
 
             val nativePaths = listOfNotNull(
-                File(
-                    filesDir,
-                    "nexora/staging/arm64-v8a"
-                ).absolutePath,
+                File(filesDir, "nexora/staging/arm64-v8a").absolutePath,
                 ownInfo.nativeLibraryDir,
                 gameInfo.nativeLibraryDir
             ).distinct().joinToString(File.pathSeparator)
@@ -47,8 +39,16 @@ class NexoraApplication : Application() {
             val optimized = File(
                 codeCacheDir,
                 "nexora-game-dex"
-            ).apply {
-                mkdirs()
+            ).apply { mkdirs() }
+
+            require(dexPaths.isNotEmpty()) {
+                "No APK dex paths found"
+            }
+
+            dexPaths.forEach {
+                require(File(it).exists()) {
+                    "APK path does not exist: $it"
+                }
             }
 
             gameClassLoader = NexoraGameClassLoader(
@@ -58,31 +58,33 @@ class NexoraApplication : Application() {
                 classLoader!!
             )
 
-            Log.i(
-                TAG,
-                "Minecraft code paths prepared: ${dexPaths.size}"
+            classLoaderError = null
+
+            Log.i(TAG, "NEXORA classloader created")
+            Log.i(TAG, "DEX paths: ${dexPaths.size}")
+            Log.i(TAG, "Native paths: $nativePaths")
+
+            // Verify the installed Minecraft Activity can be resolved.
+            val gameActivity = gameClassLoader!!.loadClass(
+                "com.mojang.minecraftpe.MainActivity"
             )
 
-            Log.i(
-                TAG,
-                "NEXORA game classloader ready"
-            )
+            Log.i(TAG, "Minecraft MainActivity found: ${gameActivity.name}")
 
         } catch (t: Throwable) {
-
             gameClassLoader = null
 
-            Log.e(
-                TAG,
-                "Could not prepare Minecraft classloader",
-                t
-            )
+            val writer = StringWriter()
+            t.printStackTrace(PrintWriter(writer))
+
+            classLoaderError = writer.toString()
+
+            Log.e(TAG, "Minecraft classloader initialization failed", t)
         }
     }
 
     companion object {
-
-        private const val TAG = "NEXORA-HOST"
+        private const val TAG = "NEXORA-CLASSLOADER"
 
         const val MC_PACKAGE = "com.mojang.minecraftpe"
 
@@ -93,13 +95,13 @@ class NexoraApplication : Application() {
         @Volatile
         var gameClassLoader: ClassLoader? = null
             private set
+
+        @Volatile
+        var classLoaderError: String? = null
+            private set
     }
 }
 
-/**
- * Loads Minecraft and the hosted entry Activity
- * through one classloader.
- */
 class NexoraGameClassLoader(
     dexPath: String,
     optimizedDirectory: String,
@@ -116,18 +118,13 @@ class NexoraGameClassLoader(
         name: String,
         resolve: Boolean
     ): Class<*> {
-
         synchronized(this) {
-
             var loaded = findLoadedClass(name)
 
             if (loaded == null && isChildFirst(name)) {
-
                 try {
                     loaded = findClass(name)
-
                 } catch (_: ClassNotFoundException) {
-                    // Continue with parent-first loading.
                 }
             }
 
@@ -144,7 +141,6 @@ class NexoraGameClassLoader(
     }
 
     private fun isChildFirst(name: String): Boolean {
-
         return name == "dev.nexora.host.HostedMinecraftActivity" ||
             name.startsWith("com.mojang.minecraftpe.") ||
             name.startsWith("com.google.androidgamesdk.")
