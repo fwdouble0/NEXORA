@@ -400,3 +400,118 @@ Java_dev_nexora_host_MainActivity_nativeSystemSymbolCheck(
 
     return env->NewStringUTF(report.str().c_str());
 }
+
+
+#include <dirent.h>
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_dev_nexora_host_HostedGameActivity_nativeHostBootstrap(
+        JNIEnv* env,
+        jobject,
+        jstring stagingPath,
+        jstring processName) {
+
+    if (stagingPath == nullptr || processName == nullptr) {
+        return env->NewStringUTF(
+            "BOOTSTRAP FAILED\nInvalid input."
+        );
+    }
+
+    const char* pathChars =
+        env->GetStringUTFChars(stagingPath, nullptr);
+
+    const char* processChars =
+        env->GetStringUTFChars(processName, nullptr);
+
+    if (pathChars == nullptr || processChars == nullptr) {
+        if (pathChars != nullptr)
+            env->ReleaseStringUTFChars(stagingPath, pathChars);
+
+        if (processChars != nullptr)
+            env->ReleaseStringUTFChars(processName, processChars);
+
+        return env->NewStringUTF(
+            "BOOTSTRAP FAILED\nCannot read JNI arguments."
+        );
+    }
+
+    std::string path(pathChars);
+    std::string process(processChars);
+
+    env->ReleaseStringUTFChars(stagingPath, pathChars);
+    env->ReleaseStringUTFChars(processName, processChars);
+
+    std::ostringstream report;
+
+    report << "NEXORA NATIVE BOOTSTRAP V1\n\n";
+
+    bool gameProcess =
+        process.size() >= 5 &&
+        process.compare(
+            process.size() - 5,
+            5,
+            ":game"
+        ) == 0;
+
+    report << "PROCESS CHECK: "
+           << (gameProcess ? "PASS" : "NOT VERIFIED")
+           << "\n";
+
+    DIR* directory = opendir(path.c_str());
+
+    if (directory == nullptr) {
+        report << "STAGING ACCESS: FAILED\n";
+        report << "Cannot open staging directory.\n";
+
+        report << "\nBOOTSTRAP: BLOCKED\n";
+
+        return env->NewStringUTF(report.str().c_str());
+    }
+
+    int libraryCount = 0;
+    bool minecraftFound = false;
+
+    struct dirent* entry;
+
+    while ((entry = readdir(directory)) != nullptr) {
+        std::string name(entry->d_name);
+
+        if (name.size() <= 3 ||
+            name.substr(name.size() - 3) != ".so") {
+            continue;
+        }
+
+        libraryCount++;
+
+        if (name == "libminecraftpe.so") {
+            minecraftFound = true;
+        }
+    }
+
+    closedir(directory);
+
+    report << "STAGING ACCESS: PASS\n";
+    report << "NATIVE LIBRARIES FOUND: "
+           << libraryCount << "\n";
+
+    report << "MINECRAFT ELF FILE: "
+           << (minecraftFound ? "FOUND" : "MISSING")
+           << "\n";
+
+    report << "\nNATIVE CORE: EXECUTED\n";
+
+    report << "\nSAFETY STATUS\n";
+    report << "No Minecraft library was loaded.\n";
+    report << "No game memory was modified.\n";
+    report << "No EGL hooks were installed.\n";
+
+    report << "\nBOOTSTRAP RESULT: "
+           << (gameProcess && minecraftFound
+               ? "PASS"
+               : "PARTIAL")
+           << "\n";
+
+    return env->NewStringUTF(report.str().c_str());
+}
+
