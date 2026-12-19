@@ -2,11 +2,14 @@
 package dev.nexora.host
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.graphics.Color
 import android.graphics.Typeface
@@ -27,6 +30,8 @@ class HostedGameActivity : Activity() {
         private const val MC_PACKAGE = "com.mojang.minecraftpe"
         private const val HOST_ACTIVITY =
             "dev.nexora.host.HostedMinecraftActivity"
+
+        private const val GAME_PROCESS_SUFFIX = ":game"
     }
 
     private val stagingDir: File
@@ -190,7 +195,10 @@ class HostedGameActivity : Activity() {
                         appendLine("NEXORA JAVA CRASH")
                         appendLine("==============================")
                         appendLine("TIME: ${System.currentTimeMillis()}")
-                        appendLine("PROCESS: dev.nexora.host:game")
+                        appendLine(
+                            "PROCESS: ${android.app.Application.getProcessName()}"
+                        )
+                        appendLine("PID: ${android.os.Process.myPid()}")
                         appendLine("THREAD: ${thread.name}")
                         appendLine()
                         appendLine(stackTrace.toString())
@@ -208,7 +216,6 @@ class HostedGameActivity : Activity() {
         try {
             launchFile.parentFile?.mkdirs()
 
-            // Start each attempt with a clean trace.
             traceFile.parentFile?.mkdirs()
             traceFile.writeText("")
 
@@ -217,7 +224,7 @@ class HostedGameActivity : Activity() {
                     appendLine("NEXORA LAUNCH REQUEST")
                     appendLine("TIME: ${System.currentTimeMillis()}")
                     appendLine("TARGET: $HOST_ACTIVITY")
-                    appendLine("PROCESS: dev.nexora.host:game")
+                    appendLine("PROCESS: $packageName$GAME_PROCESS_SUFFIX")
                 }
             )
 
@@ -231,7 +238,7 @@ class HostedGameActivity : Activity() {
                 "\n\nNEXORA HOST LAUNCH\n" +
                 "STATUS: ACTIVITY START REQUEST SENT\n" +
                 "TARGET: $HOST_ACTIVITY\n" +
-                "PROCESS: dev.nexora.host:game\n" +
+                "PROCESS: $packageName$GAME_PROCESS_SUFFIX\n" +
                 "TRACE: CLEARED FOR THIS ATTEMPT"
             )
 
@@ -277,6 +284,7 @@ class HostedGameActivity : Activity() {
     private fun refreshReport() {
         val trace = readFile(traceFile)
         val crash = readFile(crashFile)
+        val exitReport = getPreviousGameExitReport()
 
         completeReport = buildString {
             append(buildHostReport())
@@ -301,9 +309,128 @@ class HostedGameActivity : Activity() {
             } else {
                 appendLine(crash)
             }
+
+            appendLine()
+            appendLine(exitReport)
         }
 
         reportView.text = completeReport
+    }
+
+    private fun getPreviousGameExitReport(): String {
+
+        if (Build.VERSION.SDK_INT < 30) {
+            return buildString {
+                appendLine("PREVIOUS GAME PROCESS EXIT")
+                appendLine("==============================")
+                appendLine("NOT AVAILABLE")
+                appendLine("Requires Android API 30 or newer.")
+            }
+        }
+
+        return try {
+            val manager = getSystemService(
+                Context.ACTIVITY_SERVICE
+            ) as ActivityManager
+
+            val exits = manager.getHistoricalProcessExitReasons(
+                packageName,
+                0,
+                20
+            )
+
+            val gameProcess = "$packageName$GAME_PROCESS_SUFFIX"
+
+            val gameExits = exits.filter {
+                it.processName == gameProcess
+            }
+
+            buildString {
+                appendLine("PREVIOUS GAME PROCESS EXIT")
+                appendLine("==============================")
+                appendLine("TARGET PROCESS: $gameProcess")
+                appendLine()
+
+                if (gameExits.isEmpty()) {
+                    appendLine("NO PREVIOUS GAME PROCESS EXIT RECORD")
+                    return@buildString
+                }
+
+                for ((index, exit) in gameExits.withIndex()) {
+
+                    appendLine("EXIT RECORD ${index + 1}")
+                    appendLine("------------------------------")
+                    appendLine("PID: ${exit.pid}")
+                    appendLine("PROCESS: ${exit.processName}")
+                    appendLine("REASON: ${reasonName(exit.reason)}")
+                    appendLine("REASON CODE: ${exit.reason}")
+                    appendLine("DESCRIPTION: ${exit.description ?: "None"}")
+                    appendLine("STATUS: ${exit.status}")
+                    appendLine("TIMESTAMP: ${exit.timestamp}")
+                    appendLine("IMPORTANCE: ${exit.importance}")
+                    appendLine("PSS: ${exit.pss} KB")
+                    appendLine("RSS: ${exit.rss} KB")
+                    appendLine()
+                }
+            }
+
+        } catch (t: Throwable) {
+            buildString {
+                appendLine("PREVIOUS GAME PROCESS EXIT")
+                appendLine("==============================")
+                appendLine("EXIT INFO ERROR")
+                appendLine(t.stackTraceToString())
+            }
+        }
+    }
+
+    private fun reasonName(reason: Int): String {
+        return when (reason) {
+            ApplicationExitInfo.REASON_UNKNOWN ->
+                "UNKNOWN"
+
+            ApplicationExitInfo.REASON_EXIT_SELF ->
+                "EXIT SELF"
+
+            ApplicationExitInfo.REASON_SIGNALED ->
+                "SIGNALED"
+
+            ApplicationExitInfo.REASON_LOW_MEMORY ->
+                "LOW MEMORY"
+
+            ApplicationExitInfo.REASON_CRASH ->
+                "JAVA CRASH"
+
+            ApplicationExitInfo.REASON_CRASH_NATIVE ->
+                "NATIVE CRASH"
+
+            ApplicationExitInfo.REASON_ANR ->
+                "ANR"
+
+            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE ->
+                "INITIALIZATION FAILURE"
+
+            ApplicationExitInfo.REASON_PERMISSION_CHANGE ->
+                "PERMISSION CHANGE"
+
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE ->
+                "EXCESSIVE RESOURCE USAGE"
+
+            ApplicationExitInfo.REASON_USER_REQUESTED ->
+                "USER REQUESTED"
+
+            ApplicationExitInfo.REASON_USER_STOPPED ->
+                "USER STOPPED"
+
+            ApplicationExitInfo.REASON_DEPENDENCY_DIED ->
+                "DEPENDENCY DIED"
+
+            ApplicationExitInfo.REASON_OTHER ->
+                "OTHER"
+
+            else ->
+                "UNRECOGNIZED ($reason)"
+        }
     }
 
     private fun readFile(file: File): String {
