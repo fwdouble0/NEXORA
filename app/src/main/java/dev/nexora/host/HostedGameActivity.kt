@@ -2,14 +2,20 @@
 package dev.nexora.host
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.graphics.Color
 import android.graphics.Typeface
 import android.view.Gravity
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 
 class HostedGameActivity : Activity() {
@@ -26,13 +32,14 @@ class HostedGameActivity : Activity() {
         processName: String
     ): String
 
+    private var completeReport: String = ""
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(28, 28, 28, 28)
+            setPadding(24, 20, 24, 20)
             setBackgroundColor(Color.rgb(12, 14, 22))
         }
 
@@ -45,36 +52,113 @@ class HostedGameActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "NATIVE BOOTSTRAP V1"
+            text = "NATIVE RUNTIME ENVIRONMENT"
             textSize = 12f
             setTextColor(Color.rgb(130, 160, 210))
             gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 24)
+            setPadding(0, 8, 0, 18)
         }
 
         val report = TextView(this).apply {
             textSize = 13f
+            typeface = Typeface.MONOSPACE
             setTextColor(Color.rgb(220, 225, 235))
-            gravity = Gravity.CENTER
-            setLineSpacing(6f, 1f)
+            gravity = Gravity.TOP or Gravity.START
+            setLineSpacing(5f, 1f)
+            setTextIsSelectable(true)
+            setText(completeReport)
+            setPadding(14, 14, 14, 14)
+            setBackgroundColor(Color.rgb(20, 24, 36))
+        }
+
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = true
+            addView(
+                report,
+                ScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        val copyButton = Button(this).apply {
+            text = "COPY REPORT"
+            setOnClickListener {
+                copyReport()
+            }
         }
 
         val backButton = Button(this).apply {
             text = "BACK TO NEXORA"
-            setOnClickListener { finish() }
+            setOnClickListener {
+                finish()
+            }
         }
 
         root.addView(title)
-        root.addView(subtitle)
-        root.addView(report)
-        root.addView(backButton)
+
+        root.addView(
+            subtitle,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        root.addView(
+            scrollView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        root.addView(
+            copyButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        root.addView(
+            backButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
 
         setContentView(root)
 
-        report.text = buildHostReport()
+        completeReport = buildHostReport()
+        report.text = completeReport
+    }
+
+    private fun copyReport() {
+        val clipboard = getSystemService(
+            Context.CLIPBOARD_SERVICE
+        ) as ClipboardManager
+
+        val clip = ClipData.newPlainText(
+            "NEXORA Report",
+            completeReport
+        )
+
+        clipboard.setPrimaryClip(clip)
+
+        Toast.makeText(
+            this,
+            "Report copied successfully",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun buildHostReport(): String {
+
         val processName = try {
             File("/proc/self/cmdline")
                 .readText()
@@ -85,7 +169,10 @@ class HostedGameActivity : Activity() {
 
         val minecraftInstalled = try {
             @Suppress("DEPRECATION")
-            packageManager.getApplicationInfo(MC_PACKAGE, 0)
+            packageManager.getApplicationInfo(
+                MC_PACKAGE,
+                0
+            )
             true
         } catch (_: PackageManager.NameNotFoundException) {
             false
@@ -111,13 +198,18 @@ class HostedGameActivity : Activity() {
                 stagingDir.absolutePath,
                 processName
             )
+
         } catch (e: UnsatisfiedLinkError) {
             "NATIVE BOOTSTRAP FAILED\n${e.message}"
+
         } catch (e: Exception) {
             "NATIVE BOOTSTRAP ERROR\n${e.message}"
         }
 
         return buildString {
+
+            appendLine("NEXORA GAME HOST")
+            appendLine()
             appendLine("PROCESS")
             appendLine(processName)
             appendLine()
@@ -127,7 +219,9 @@ class HostedGameActivity : Activity() {
                     if (minecraftInstalled) "YES" else "NO"
             )
 
-            appendLine("STAGED LIBRARIES: ${libraries.size}")
+            appendLine(
+                "STAGED LIBRARIES: ${libraries.size}"
+            )
 
             appendLine(
                 "MINECRAFT LIBRARY: " +
@@ -136,6 +230,7 @@ class HostedGameActivity : Activity() {
 
             appendLine()
             appendLine("NATIVE BOOTSTRAP")
+            appendLine()
             appendLine(nativeReport)
 
             appendLine()
