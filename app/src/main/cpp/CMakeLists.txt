@@ -1,12 +1,34 @@
 
 cmake_minimum_required(VERSION 3.22.1)
 
-project("nexora_core")
+project("nexora_core" LANGUAGES C CXX ASM)
 
 add_library(
     nexora_core
     SHARED
     native-lib.cpp
+)
+
+add_library(
+    nexora_playfab_stub
+    SHARED
+    playfab_stub.S
+)
+
+set_target_properties(
+    nexora_playfab_stub
+    PROPERTIES OUTPUT_NAME "PlayFabMultiplayer"
+)
+
+add_library(
+    nexora_malloc_redirect_stub
+    SHARED
+    malloc_redirect_stub.S
+)
+
+set_target_properties(
+    nexora_malloc_redirect_stub
+    PROPERTIES OUTPUT_NAME "MallocRedirect"
 )
 
 find_library(
