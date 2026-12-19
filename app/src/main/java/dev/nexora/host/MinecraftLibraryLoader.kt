@@ -2,12 +2,14 @@
 package dev.nexora.host
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import java.io.File
 import java.io.RandomAccessFile
 import java.lang.reflect.InvocationTargetException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.ZipFile
 
 object MinecraftLibraryLoader {
 
@@ -62,28 +64,30 @@ object MinecraftLibraryLoader {
         }
 
         /*
-         * MAGICLOADER COMPATIBILITY:
-         * Select replacement libraries BEFORE ELF dependency parsing.
+         * Compatibility replacement selection.
+         * Search nativeLibraryDir first, then installed APKs.
          */
         val chosen = staged.toMutableMap()
         val replacements = LinkedHashMap<String, String>()
 
         val replacementNames = shimmed + stubbed
+
         val nativeDirectory = File(
             context.applicationInfo.nativeLibraryDir
         )
 
         for (name in replacementNames.sorted()) {
+
             if (name !in staged) continue
 
-            val replacement = File(nativeDirectory, name)
+            val replacement = findCompatibilityReplacement(
+                context,
+                nativeDirectory,
+                name
+            )
 
-            require(
-                replacement.isFile &&
-                    replacement.length() > 0L
-            ) {
-                "Required compatibility replacement missing: " +
-                    replacement.absolutePath
+            require(replacement != null) {
+                "Required compatibility replacement missing: $name"
             }
 
             chosen[name] = replacement
@@ -96,8 +100,7 @@ object MinecraftLibraryLoader {
         }
 
         /*
-         * Parse dependencies from the selected files,
-         * not from the original staged files.
+         * Parse dependencies from selected libraries.
          */
         val needs = chosen.mapValues { (_, file) ->
             readElfNeeded(file).filter {
@@ -157,7 +160,6 @@ object MinecraftLibraryLoader {
 
         /*
          * Dependency-first topological order.
-         * This follows MagicLoader's order() implementation.
          */
         val visited = LinkedHashSet<String>()
         val order = ArrayList<String>()
@@ -245,7 +247,7 @@ object MinecraftLibraryLoader {
                 appendLine("NONE")
             } else {
                 replacements.forEach { (name, path) ->
-                    appendLine("$name")
+                    appendLine(name)
                     appendLine("  $path")
                 }
             }
@@ -273,6 +275,101 @@ object MinecraftLibraryLoader {
                 )
             }
         }
+    }
+
+    /*
+     * Find compatibility library in:
+     * 1. Android nativeLibraryDir
+     * 2. Base APK
+     * 3. Installed split APKs
+     */
+    private fun findCompatibilityReplacement(
+        context: Context,
+        nativeDirectory: File,
+        name: String
+    ): File? {
+
+        val direct = File(nativeDirectory, name)
+
+        if (direct.isFile && direct.length() > 0L) {
+            return direct
+        }
+
+        val abi = Build.SUPPORTED_ABIS.firstOrNull {
+            it == "arm64-v8a"
+        } ?: return null
+
+        val apkPaths = buildList {
+            add(context.applicationInfo.sourceDir)
+
+            context.applicationInfo.splitSourceDirs?.let {
+                addAll(it)
+            }
+        }
+
+        val destinationDirectory = File(
+            context.filesDir,
+            "nexora/compat/$abi"
+        )
+
+        if (
+            !destinationDirectory.exists() &&
+            !destinationDirectory.mkdirs()
+        ) {
+            Log.e(
+                TAG,
+                "Cannot create compatibility directory: " +
+                    destinationDirectory.absolutePath
+            )
+            return null
+        }
+
+        val destination = File(destinationDirectory, name)
+        val entryName = "lib/$abi/$name"
+
+        for (apkPath in apkPaths) {
+
+            try {
+                ZipFile(apkPath).use { zip ->
+
+                    val entry = zip.getEntry(entryName)
+
+                    if (entry != null && entry.size > 0L) {
+
+                        zip.getInputStream(entry).use { input ->
+                            destination.outputStream().use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+
+                        if (
+                            destination.isFile &&
+                            destination.length() > 0L
+                        ) {
+                            Log.i(
+                                TAG,
+                                "COMPAT FOUND IN APK: $apkPath"
+                            )
+
+                            return destination
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(
+                    TAG,
+                    "COMPAT APK SEARCH FAILED: $apkPath",
+                    e
+                )
+            }
+        }
+
+        Log.e(
+            TAG,
+            "COMPATIBILITY LIBRARY NOT FOUND: $name"
+        )
+
+        return null
     }
 
     private data class LoadSegment(
@@ -312,8 +409,10 @@ object MinecraftLibraryLoader {
             ).order(ByteOrder.LITTLE_ENDIAN)
 
             val programOffset = header.getLong(32)
-            val entrySize = header.getShort(54).toInt() and 0xffff
-            val entryCount = header.getShort(56).toInt() and 0xffff
+            val entrySize =
+                header.getShort(54).toInt() and 0xffff
+            val entryCount =
+                header.getShort(56).toInt() and 0xffff
 
             require(
                 entrySize >= 56 &&
@@ -326,6 +425,7 @@ object MinecraftLibraryLoader {
             var dynamic: DynamicSegment? = null
 
             for (i in 0 until entryCount) {
+
                 val bytes = readAt(
                     raf,
                     programOffset + i.toLong() * entrySize,
@@ -367,6 +467,7 @@ object MinecraftLibraryLoader {
             val end = dyn.offset + dyn.fileSize
 
             while (position + 16 <= end) {
+
                 val entry = ByteBuffer.wrap(
                     readAt(raf, position, 16)
                 ).order(ByteOrder.LITTLE_ENDIAN)
@@ -411,6 +512,7 @@ object MinecraftLibraryLoader {
         offset: Long,
         length: Int
     ): ByteArray {
+
         require(
             offset >= 0L &&
                 length >= 0 &&
@@ -420,6 +522,7 @@ object MinecraftLibraryLoader {
         }
 
         val bytes = ByteArray(length)
+
         raf.seek(offset)
         raf.readFully(bytes)
 
@@ -430,6 +533,7 @@ object MinecraftLibraryLoader {
         raf: RandomAccessFile,
         offset: Long
     ): String {
+
         require(
             offset >= 0L &&
                 offset < raf.length()
