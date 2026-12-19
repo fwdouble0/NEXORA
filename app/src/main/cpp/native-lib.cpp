@@ -5,6 +5,12 @@
 #include <sstream>
 #include <vector>
 #include <sys/stat.h>
+#include <dirent.h>
+
+// =====================================================
+// NEXORA STAGE 5A
+// ANDROID RUNTIME LINKER TEST
+// =====================================================
 
 extern "C"
 JNIEXPORT jstring JNICALL
@@ -76,6 +82,11 @@ Java_dev_nexora_host_MainActivity_nativeCoreStatus(
 }
 
 
+// =====================================================
+// NEXORA STAGE 5B
+// STAGED LIBRARY LINKER TEST
+// =====================================================
+
 extern "C"
 JNIEXPORT jstring JNICALL
 Java_dev_nexora_host_MainActivity_nativeStage5B(
@@ -115,7 +126,7 @@ Java_dev_nexora_host_MainActivity_nativeStage5B(
         );
     }
 
-    struct stat fileInfo {};
+    struct stat fileInfo{};
 
     if (stat(path.c_str(), &fileInfo) != 0 ||
         !S_ISREG(fileInfo.st_mode) ||
@@ -363,14 +374,9 @@ Java_dev_nexora_host_MainActivity_nativeSystemSymbolCheck(
     report << "Total symbols checked: "
            << symbolCount << "\n";
 
-    report << "Available: "
-           << available << "\n";
-
-    report << "Not verified: "
-           << unavailable << "\n";
-
-    report << "Invalid entries: "
-           << invalid << "\n";
+    report << "Available: " << available << "\n";
+    report << "Not verified: " << unavailable << "\n";
+    report << "Invalid entries: " << invalid << "\n";
 
     report << "\n==============================\n";
     report << "AVAILABLE EXAMPLES\n";
@@ -402,7 +408,10 @@ Java_dev_nexora_host_MainActivity_nativeSystemSymbolCheck(
 }
 
 
-#include <dirent.h>
+// =====================================================
+// NEXORA STAGE 6A
+// RUNTIME DEPENDENCY LOADER
+// =====================================================
 
 extern "C"
 JNIEXPORT jstring JNICALL
@@ -414,25 +423,27 @@ Java_dev_nexora_host_HostedGameActivity_nativeHostBootstrap(
 
     if (stagingPath == nullptr || processName == nullptr) {
         return env->NewStringUTF(
-            "BOOTSTRAP FAILED\nInvalid input."
+            "STAGE 6A FAILED\nInvalid JNI arguments."
         );
     }
 
     const char* pathChars =
         env->GetStringUTFChars(stagingPath, nullptr);
 
+    if (pathChars == nullptr) {
+        return env->NewStringUTF(
+            "STAGE 6A FAILED\nCannot read staging path."
+        );
+    }
+
     const char* processChars =
         env->GetStringUTFChars(processName, nullptr);
 
-    if (pathChars == nullptr || processChars == nullptr) {
-        if (pathChars != nullptr)
-            env->ReleaseStringUTFChars(stagingPath, pathChars);
-
-        if (processChars != nullptr)
-            env->ReleaseStringUTFChars(processName, processChars);
+    if (processChars == nullptr) {
+        env->ReleaseStringUTFChars(stagingPath, pathChars);
 
         return env->NewStringUTF(
-            "BOOTSTRAP FAILED\nCannot read JNI arguments."
+            "STAGE 6A FAILED\nCannot read process name."
         );
     }
 
@@ -444,7 +455,8 @@ Java_dev_nexora_host_HostedGameActivity_nativeHostBootstrap(
 
     std::ostringstream report;
 
-    report << "NEXORA NATIVE BOOTSTRAP V1\n\n";
+    report << "NEXORA STAGE 6A\n";
+    report << "RUNTIME DEPENDENCY LOADER\n\n";
 
     bool gameProcess =
         process.size() >= 5 &&
@@ -454,64 +466,107 @@ Java_dev_nexora_host_HostedGameActivity_nativeHostBootstrap(
             ":game"
         ) == 0;
 
-    report << "PROCESS CHECK: "
-           << (gameProcess ? "PASS" : "NOT VERIFIED")
+    report << "PROCESS: " << process << "\n";
+    report << "GAME PROCESS CHECK: "
+           << (gameProcess ? "PASS" : "FAIL")
            << "\n";
 
-    DIR* directory = opendir(path.c_str());
+    if (!gameProcess) {
+        report << "\nLOADER: BLOCKED\n";
 
-    if (directory == nullptr) {
-        report << "STAGING ACCESS: FAILED\n";
-        report << "Cannot open staging directory.\n";
-
-        report << "\nBOOTSTRAP: BLOCKED\n";
-
-        return env->NewStringUTF(report.str().c_str());
+        return env->NewStringUTF(
+            report.str().c_str()
+        );
     }
 
-    int libraryCount = 0;
-    bool minecraftFound = false;
+    std::string libraryPath =
+        path + "/libHttpClient.Android.so";
 
-    struct dirent* entry;
+    struct stat fileInfo{};
 
-    while ((entry = readdir(directory)) != nullptr) {
-        std::string name(entry->d_name);
+    if (stat(libraryPath.c_str(), &fileInfo) != 0 ||
+        !S_ISREG(fileInfo.st_mode) ||
+        fileInfo.st_size <= 0) {
 
-        if (name.size() <= 3 ||
-            name.substr(name.size() - 3) != ".so") {
-            continue;
-        }
+        report << "\nTARGET: libHttpClient.Android.so\n";
+        report << "FILE CHECK: FAILED\n";
+        report << "PATH: " << libraryPath << "\n";
+        report << "\nSTAGE 6A: FAILED\n";
 
-        libraryCount++;
-
-        if (name == "libminecraftpe.so") {
-            minecraftFound = true;
-        }
+        return env->NewStringUTF(
+            report.str().c_str()
+        );
     }
 
-    closedir(directory);
+    report << "\nTARGET: libHttpClient.Android.so\n";
+    report << "FILE CHECK: PASS\n";
+    report << "FILE SIZE: "
+           << fileInfo.st_size
+           << " bytes\n";
 
-    report << "STAGING ACCESS: PASS\n";
-    report << "NATIVE LIBRARIES FOUND: "
-           << libraryCount << "\n";
+    report << "MODE: RTLD_NOW | RTLD_LOCAL\n\n";
 
-    report << "MINECRAFT ELF FILE: "
-           << (minecraftFound ? "FOUND" : "MISSING")
-           << "\n";
+    dlerror();
 
-    report << "\nNATIVE CORE: EXECUTED\n";
+    void* handle = dlopen(
+        libraryPath.c_str(),
+        RTLD_NOW | RTLD_LOCAL
+    );
 
-    report << "\nSAFETY STATUS\n";
-    report << "No Minecraft library was loaded.\n";
+    if (handle == nullptr) {
+        const char* errorMessage = dlerror();
+
+        report << "[LOAD FAILED]\n";
+
+        report << (
+            errorMessage != nullptr
+            ? errorMessage
+            : "Unknown Android linker error."
+        );
+
+        report << "\n\nSTAGE 6A: FAILED\n";
+
+        report << "\nDIAGNOSTIC:\n";
+        report << "The Android linker rejected the request.\n";
+        report << "Minecraft core was not loaded.\n";
+
+        return env->NewStringUTF(
+            report.str().c_str()
+        );
+    }
+
+    report << "[LOAD SUCCESS]\n";
+    report << "Android linker accepted the library.\n";
+
+    dlerror();
+
+    int closeResult = dlclose(handle);
+
+    if (closeResult == 0) {
+        report << "[DLCLOSE CALLED]\n";
+        report << "Handle released successfully.\n";
+    } else {
+        const char* closeError = dlerror();
+
+        report << "[DLCLOSE WARNING]\n";
+
+        report << (
+            closeError != nullptr
+            ? closeError
+            : "Unknown dlclose error."
+        );
+    }
+
+    report << "\nSAFETY NOTES\n";
+    report << "Minecraft core was not loaded.\n";
     report << "No game memory was modified.\n";
     report << "No EGL hooks were installed.\n";
+    report << "Library constructors may have executed.\n";
+    report << "dlclose does not guarantee full unloading.\n";
 
-    report << "\nBOOTSTRAP RESULT: "
-           << (gameProcess && minecraftFound
-               ? "PASS"
-               : "PARTIAL")
-           << "\n";
+    report << "\nSTAGE 6A: PASS\n";
 
-    return env->NewStringUTF(report.str().c_str());
+    return env->NewStringUTF(
+        report.str().c_str()
+    );
 }
-
