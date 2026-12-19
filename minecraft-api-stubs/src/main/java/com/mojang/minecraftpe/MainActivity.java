@@ -1,8 +1,12 @@
+
 package com.mojang.minecraftpe;
 
-import android.app.Activity;
+import com.google.androidgamesdk.GameActivity;
 
-/** Compile-time API stub only. This module is compileOnly and must NOT be packaged. */
-public class MainActivity extends Activity {
+/**
+ * Compile-time API stub only.
+ * Excluded from the production APK.
+ */
+public class MainActivity extends GameActivity {
     public boolean forceWebview;
 }
