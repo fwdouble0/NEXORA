@@ -1,32 +1,59 @@
+
 name: Android Build
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   pull_request:
-    branches: [ "main" ]
+    branches: ["main"]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Build debug APK
-        run: gradle assembleDebug --stacktrace --info
+
+      - name: Build debug APK and inspect native outputs
+        shell: bash
+        run: |
+          set +e
+          gradle assembleDebug --stacktrace --info
+          BUILD_STATUS=$?
+
+          echo "===== NATIVE LIBRARY OUTPUT SEARCH ====="
+
+          find app/.cxx app/build/intermediates/cxx app/build/outputs \
+            -type f \( \
+              -name "libPlayFabMultiplayer.so" \
+              -o -name "libMallocRedirect.so" \
+              -o -name "libnexora_core.so" \
+            \) -print 2>/dev/null
+
+          echo "===== CMAKE NINJA TARGET FILES ====="
+
+          find app/.cxx -type f -name "build.ninja" -print 2>/dev/null
+
+          exit $BUILD_STATUS
+
       - name: Upload APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: NEXORA-debug
