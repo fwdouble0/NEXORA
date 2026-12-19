@@ -1,16 +1,15 @@
 
 package dev.nexora.host
 
-import android.content.Context
 import android.content.res.AssetManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import com.mojang.minecraftpe.MainActivity
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import com.mojang.minecraftpe.MainActivity
 
 /**
  * Real in-process Minecraft Activity.
@@ -45,6 +44,10 @@ class HostedMinecraftActivity : MainActivity() {
         applySavedDisplayMode()
     }
 
+    /**
+     * Merge Minecraft APK/split APK assets with NEXORA assets.
+     * Uses PackageManager instead of creating a foreign package Context.
+     */
     override fun getAssets(): AssetManager {
         mergedAssets?.let { return it }
 
@@ -57,23 +60,31 @@ class HostedMinecraftActivity : MainActivity() {
                 String::class.java
             )
 
-            val gameContext = createPackageContext(
+            val gameInfo = packageManager.getApplicationInfo(
                 NexoraApplication.MC_PACKAGE,
-                Context.CONTEXT_INCLUDE_CODE
+                0
             )
 
-            val gameInfo = gameContext.applicationInfo
-
-            addAssetPath.invoke(manager, gameInfo.sourceDir)
-
-            gameInfo.splitSourceDirs?.forEach {
-                addAssetPath.invoke(manager, it)
+            fun addPath(path: String) {
+                val cookie = addAssetPath.invoke(manager, path) as Int
+                check(cookie != 0) {
+                    "AssetManager rejected APK path: $path"
+                }
             }
 
-            addAssetPath.invoke(manager, applicationInfo.sourceDir)
+            // Minecraft base APK.
+            addPath(gameInfo.sourceDir)
 
-            applicationInfo.splitSourceDirs?.forEach {
-                addAssetPath.invoke(manager, it)
+            // Minecraft split APKs.
+            gameInfo.splitSourceDirs?.forEach { path ->
+                addPath(path)
+            }
+
+            // NEXORA base APK and splits.
+            addPath(applicationInfo.sourceDir)
+
+            applicationInfo.splitSourceDirs?.forEach { path ->
+                addPath(path)
             }
 
             mergedAssets = manager
@@ -88,6 +99,9 @@ class HostedMinecraftActivity : MainActivity() {
         }
     }
 
+    /**
+     * Load staged Minecraft native libraries in dependency order.
+     */
     private fun loadMinecraftLibraries(): String {
         val directory = File(
             filesDir,
@@ -97,8 +111,8 @@ class HostedMinecraftActivity : MainActivity() {
         val files = directory.listFiles()
             ?.filter {
                 it.isFile &&
-                it.extension == "so" &&
-                it.length() > 0L
+                    it.extension == "so" &&
+                    it.length() > 0L
             }
             ?: emptyList()
 
@@ -123,7 +137,7 @@ class HostedMinecraftActivity : MainActivity() {
                 .orEmpty()
                 .filter {
                     byName.containsKey(it) &&
-                    it != "libconscrypt_jni.so"
+                        it != "libconscrypt_jni.so"
                 }
                 .forEach {
                     collect(it)
@@ -210,6 +224,9 @@ class HostedMinecraftActivity : MainActivity() {
         val fileSize: Long
     )
 
+    /**
+     * Read DT_NEEDED entries from an ELF64 little-endian library.
+     */
     private fun readElfNeeded(file: File): List<String> {
         RandomAccessFile(file, "r").use { raf ->
 
@@ -220,16 +237,16 @@ class HostedMinecraftActivity : MainActivity() {
 
             require(
                 ident[0] == 0x7f.toByte() &&
-                ident[1] == 'E'.code.toByte() &&
-                ident[2] == 'L'.code.toByte() &&
-                ident[3] == 'F'.code.toByte()
+                    ident[1] == 'E'.code.toByte() &&
+                    ident[2] == 'L'.code.toByte() &&
+                    ident[3] == 'F'.code.toByte()
             ) {
                 "${file.name} is not ELF"
             }
 
             require(
                 ident[4].toInt() == 2 &&
-                ident[5].toInt() == 1
+                    ident[5].toInt() == 1
             ) {
                 "${file.name} is not ELF64 little-endian"
             }
@@ -245,7 +262,7 @@ class HostedMinecraftActivity : MainActivity() {
 
             require(
                 entrySize >= 56 &&
-                entryCount in 1..4096
+                    entryCount in 1..4096
             ) {
                 "Invalid ELF program headers: ${file.name}"
             }
@@ -323,7 +340,7 @@ class HostedMinecraftActivity : MainActivity() {
 
             val stringSegment = loads.firstOrNull {
                 stringTableAddress >= it.virtualAddress &&
-                stringTableAddress <
+                    stringTableAddress <
                     it.virtualAddress + it.memorySize
             } ?: throw IllegalStateException(
                 "ELF string table not mapped in ${file.name}"
@@ -331,10 +348,9 @@ class HostedMinecraftActivity : MainActivity() {
 
             val stringTableOffset =
                 stringSegment.offset +
-                (stringTableAddress - stringSegment.virtualAddress)
+                    (stringTableAddress - stringSegment.virtualAddress)
 
-            return neededOffsets.map {
-                offset ->
+            return neededOffsets.map { offset ->
                 readCString(
                     raf,
                     stringTableOffset + offset
@@ -350,8 +366,8 @@ class HostedMinecraftActivity : MainActivity() {
     ): ByteArray {
         require(
             offset >= 0L &&
-            length >= 0 &&
-            offset + length <= raf.length()
+                length >= 0 &&
+                offset + length <= raf.length()
         ) {
             "ELF read out of bounds"
         }
@@ -408,7 +424,7 @@ class HostedMinecraftActivity : MainActivity() {
         val fastest = display.supportedModes
             .filter {
                 it.physicalWidth == current.physicalWidth &&
-                it.physicalHeight == current.physicalHeight
+                    it.physicalHeight == current.physicalHeight
             }
             .maxByOrNull {
                 it.refreshRate
