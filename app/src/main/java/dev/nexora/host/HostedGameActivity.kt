@@ -38,6 +38,9 @@ class HostedGameActivity : Activity() {
     private val launchFile: File
         get() = File(filesDir, "nexora/last_launch.txt")
 
+    private val traceFile: File
+        get() = File(filesDir, "nexora/host_trace.txt")
+
     private lateinit var reportView: TextView
     private lateinit var subtitleView: TextView
 
@@ -109,6 +112,7 @@ class HostedGameActivity : Activity() {
         val copyButton = Button(this).apply {
             text = "COPY REPORT"
             setOnClickListener {
+                refreshReport()
                 copyReport()
             }
         }
@@ -204,6 +208,10 @@ class HostedGameActivity : Activity() {
         try {
             launchFile.parentFile?.mkdirs()
 
+            // Start each attempt with a clean trace.
+            traceFile.parentFile?.mkdirs()
+            traceFile.writeText("")
+
             launchFile.writeText(
                 buildString {
                     appendLine("NEXORA LAUNCH REQUEST")
@@ -214,25 +222,22 @@ class HostedGameActivity : Activity() {
             )
 
             val intent = Intent().apply {
-                setClassName(
-                    packageName,
-                    HOST_ACTIVITY
-                )
+                setClassName(packageName, HOST_ACTIVITY)
             }
 
-            startActivity(intent)
-
             launchedMinecraft = true
-            subtitleView.text = "STARTING IN-PROCESS HOST"
 
             appendReport(
                 "\n\nNEXORA HOST LAUNCH\n" +
                 "STATUS: ACTIVITY START REQUEST SENT\n" +
                 "TARGET: $HOST_ACTIVITY\n" +
                 "PROCESS: dev.nexora.host:game\n" +
-                "EXTERNAL MINECRAFT LAUNCH: DISABLED\n" +
-                "NOTE: GAME INITIALIZATION NOT YET VERIFIED"
+                "TRACE: CLEARED FOR THIS ATTEMPT"
             )
+
+            subtitleView.text = "STARTING IN-PROCESS HOST"
+
+            startActivity(intent)
 
         } catch (e: Exception) {
             launchedMinecraft = false
@@ -241,6 +246,8 @@ class HostedGameActivity : Activity() {
                 "\n\nNEXORA HOST START FAILED\n" +
                 "${e.javaClass.simpleName}: ${e.message}"
             )
+
+            refreshReport()
 
             Toast.makeText(
                 this,
@@ -260,34 +267,51 @@ class HostedGameActivity : Activity() {
 
             appendReport(
                 "\n\nNEXORA ACTIVITY RESUMED\n" +
-                "Hosted Minecraft Activity returned control.\n" +
-                "This does not prove game initialization succeeded."
+                "Host launch returned control to NEXORA."
             )
 
-            appendLatestCrash()
+            refreshReport()
         }
     }
 
-    private fun appendLatestCrash() {
-        if (!crashFile.isFile) {
-            appendReport(
-                "\n\nJAVA CRASH LOG\n" +
-                "No recorded Java uncaught exception."
-            )
-            return
+    private fun refreshReport() {
+        val trace = readFile(traceFile)
+        val crash = readFile(crashFile)
+
+        completeReport = buildString {
+            append(buildHostReport())
+
+            appendLine()
+            appendLine()
+            appendLine("HOST ACTIVITY TRACE")
+            appendLine("==============================")
+
+            if (trace.isBlank()) {
+                appendLine("NO TRACE RECORDED")
+            } else {
+                appendLine(trace)
+            }
+
+            appendLine()
+            appendLine("LAST JAVA CRASH")
+            appendLine("==============================")
+
+            if (crash.isBlank()) {
+                appendLine("NONE RECORDED")
+            } else {
+                appendLine(crash)
+            }
         }
 
-        val crash = try {
-            crashFile.readText()
+        reportView.text = completeReport
+    }
+
+    private fun readFile(file: File): String {
+        return try {
+            if (file.isFile) file.readText() else ""
         } catch (e: Exception) {
-            "Could not read crash log: ${e.message}"
+            "READ ERROR: ${e.message}"
         }
-
-        appendReport(
-            "\n\nLAST JAVA CRASH LOG\n" +
-            "==============================\n" +
-            crash
-        )
     }
 
     private fun appendReport(message: String) {
@@ -326,10 +350,7 @@ class HostedGameActivity : Activity() {
 
         val minecraftInstalled = try {
             @Suppress("DEPRECATION")
-            packageManager.getApplicationInfo(
-                MC_PACKAGE,
-                0
-            )
+            packageManager.getApplicationInfo(MC_PACKAGE, 0)
             true
         } catch (_: PackageManager.NameNotFoundException) {
             false
@@ -338,8 +359,8 @@ class HostedGameActivity : Activity() {
         val libraries = stagingDir.listFiles()
             ?.filter {
                 it.isFile &&
-                it.extension == "so" &&
-                it.length() > 0
+                    it.extension == "so" &&
+                    it.length() > 0
             }
             ?: emptyList()
 
@@ -355,10 +376,8 @@ class HostedGameActivity : Activity() {
                 stagingDir.absolutePath,
                 processName
             )
-
         } catch (e: UnsatisfiedLinkError) {
             "NATIVE BOOTSTRAP FAILED\n${e.message}"
-
         } catch (e: Exception) {
             "NATIVE BOOTSTRAP ERROR\n${e.message}"
         }
@@ -378,9 +397,7 @@ class HostedGameActivity : Activity() {
                     if (minecraftInstalled) "YES" else "NO"
             )
 
-            appendLine(
-                "STAGED LIBRARIES: ${libraries.size}"
-            )
+            appendLine("STAGED LIBRARIES: ${libraries.size}")
 
             appendLine(
                 "MINECRAFT LIBRARY: " +
@@ -402,17 +419,7 @@ class HostedGameActivity : Activity() {
             if (launchFile.isFile) {
                 appendLine()
                 appendLine("LAST LAUNCH RECORD")
-                appendLine(launchFile.readText())
-            }
-
-            if (crashFile.isFile) {
-                appendLine()
-                appendLine("LAST JAVA CRASH")
-                appendLine("==============================")
-                appendLine(crashFile.readText())
-            } else {
-                appendLine()
-                appendLine("LAST JAVA CRASH: NONE RECORDED")
+                appendLine(readFile(launchFile))
             }
         }
     }
