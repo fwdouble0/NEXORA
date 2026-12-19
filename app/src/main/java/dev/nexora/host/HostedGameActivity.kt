@@ -66,7 +66,6 @@ class HostedGameActivity : Activity() {
             gravity = Gravity.TOP or Gravity.START
             setLineSpacing(5f, 1f)
             setTextIsSelectable(true)
-            setText(completeReport)
             setPadding(14, 14, 14, 14)
             setBackgroundColor(Color.rgb(20, 24, 36))
         }
@@ -74,9 +73,10 @@ class HostedGameActivity : Activity() {
         val scrollView = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = true
+
             addView(
                 report,
-                ScrollView.LayoutParams(
+                ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
