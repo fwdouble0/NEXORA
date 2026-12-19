@@ -1,3 +1,4 @@
+
 package dev.nexora.host
 
 import android.app.Application
@@ -84,35 +85,21 @@ class NexoraApplication : Application() {
                 "HostedMinecraftActivity was not loaded by NexoraGameClassLoader"
             }
 
-            val bridgeClass = loader.loadClass(
-                NATIVE_BRIDGE
-            )
+            val bridgeClass = loader.loadClass(NATIVE_BRIDGE)
 
             require(bridgeClass.classLoader === loader) {
                 "GameProcessNativeLoader was not loaded by NexoraGameClassLoader"
             }
 
-            require(
-                bridgeClass.getMethod(
-                    "load",
-                    Array<String>::class.java
-                ) != null
-            ) {
-                "Native loader bridge method is missing"
-            }
+            bridgeClass.getMethod(
+                "load",
+                Array<String>::class.java,
+                String::class.java
+            )
 
-            Log.i(
-                TAG,
-                "Minecraft MainActivity classloader verified"
-            )
-            Log.i(
-                TAG,
-                "HostedMinecraftActivity classloader verified"
-            )
-            Log.i(
-                TAG,
-                "GameProcessNativeLoader classloader verified"
-            )
+            Log.i(TAG, "Minecraft MainActivity classloader verified")
+            Log.i(TAG, "HostedMinecraftActivity classloader verified")
+            Log.i(TAG, "GameProcessNativeLoader classloader verified")
 
             classLoaderError = null
 
@@ -181,7 +168,7 @@ class NexoraGameClassLoader(
                 try {
                     loaded = findClass(name)
                 } catch (_: ClassNotFoundException) {
-                    // Fall back to parent classloader.
+                    // Parent fallback.
                 }
             }
 
