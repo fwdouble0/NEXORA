@@ -21,16 +21,12 @@ set_target_properties(
     OUTPUT_NAME "PlayFabMultiplayer"
 )
 
+# Use the final library name as the CMake target name.
+# This avoids a separate OUTPUT_NAME mapping.
 add_library(
-    nexora_malloc_redirect_stub
+    MallocRedirect
     SHARED
-    malloc_redirect_stub.S
-)
-
-set_target_properties(
-    nexora_malloc_redirect_stub
-    PROPERTIES
-    OUTPUT_NAME "MallocRedirect"
+    malloc_redirect_stub.c
 )
 
 find_library(log-lib log)
