@@ -1,26 +1,63 @@
 
 package dev.nexora.host
 
-/**
- * Runs System.load from the Minecraft game classloader.
- *
- * This class must be loaded by NexoraGameClassLoader,
- * not by the normal application classloader.
- */
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
+
 object GameProcessNativeLoader {
 
     @JvmStatic
-    fun load(paths: Array<String>) {
+    fun load(paths: Array<String>, tracePath: String) {
         require(paths.isNotEmpty()) {
             "Native library load list is empty"
         }
 
-        for (path in paths) {
+        val trace = File(tracePath)
+        trace.parentFile?.mkdirs()
+
+        fun checkpoint(message: String) {
+            val line = "${System.currentTimeMillis()} | $message\n"
+
+            FileOutputStream(trace, true).use { stream ->
+                stream.write(line.toByteArray(StandardCharsets.UTF_8))
+                stream.flush()
+                stream.fd.sync()
+            }
+        }
+
+        checkpoint("NATIVE LOADER ENTERED")
+        checkpoint("LIBRARY COUNT: ${paths.size}")
+
+        for ((index, path) in paths.withIndex()) {
             require(path.isNotBlank()) {
-                "Invalid native library path"
+                "Invalid native library path at index $index"
             }
 
-            System.load(path)
+            val file = File(path)
+
+            checkpoint(
+                "LOAD BEGIN ${index + 1}/${paths.size}: ${file.name}"
+            )
+
+            require(file.isFile && file.length() > 0L) {
+                "Native library missing or empty: $path"
+            }
+
+            try {
+                System.load(file.absolutePath)
+
+                checkpoint(
+                    "LOAD SUCCESS ${index + 1}/${paths.size}: ${file.name}"
+                )
+            } catch (t: Throwable) {
+                checkpoint(
+                    "LOAD FAILED ${file.name}: ${t.javaClass.name}: ${t.message}"
+                )
+                throw t
+            }
         }
+
+        checkpoint("ALL NATIVE LIBRARIES LOADED")
     }
 }
